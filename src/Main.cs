@@ -53,7 +53,12 @@ namespace DuelLinksAccess
         private TicketExchangeHandler _ticketExchangeHandler;
         private CardTraderHandler _cardTraderHandler;
         private CardCatalogHandler _cardCatalogHandler;
+        private SkillListHandler _skillListHandler;
+        private DemoListHandler _demoListHandler;
         private CardTransferHandler _cardTransferHandler;
+        private OpenPackHandler _openPackHandler;
+        private LoginCardTurnHandler _loginCardTurnHandler;
+        private PvpMatchingHandler _pvpMatchingHandler;
         private HomeHandler _homeHandler;
 
         // Orphaned TutorialArrow tracking — for arrows on the dialog stack
@@ -115,9 +120,16 @@ namespace DuelLinksAccess
             _cardTraderHandler = new CardTraderHandler();
             _cardCatalogHandler = new CardCatalogHandler();
             _cardTransferHandler = new CardTransferHandler();
+            _openPackHandler = new OpenPackHandler();
+            _loginCardTurnHandler = new LoginCardTurnHandler();
+            _pvpMatchingHandler = new PvpMatchingHandler();
             // Lets the catalog hand the shared header/menu (filters, sort,
             // search) back to ScreenButtonHandler via a Tab zone-toggle.
             _cardCatalogHandler.SetScreenButtonHandler(_screenButtonHandler);
+            _skillListHandler = new SkillListHandler();
+            _skillListHandler.SetScreenButtonHandler(_screenButtonHandler);
+            _demoListHandler = new DemoListHandler();
+            _demoListHandler.SetScreenButtonHandler(_screenButtonHandler);
             _homeHandler = new HomeHandler();
         }
 
@@ -224,6 +236,20 @@ namespace DuelLinksAccess
                 return true;
             }
 
+            // F5 = Dump UI hierarchy + Htjson data of the current screen (debug)
+            if (DebugMode && InputManager.TryConsumeKeyDown(KeyCode.F5))
+            {
+                HierarchyDumper.DumpCurrentScreen();
+                return true;
+            }
+
+            // F6 = Dump ClientWork reward/gift data (debug)
+            if (DebugMode && InputManager.TryConsumeKeyDown(KeyCode.F6))
+            {
+                HierarchyDumper.DumpClientWork();
+                return true;
+            }
+
             // F9 = Simulate real mouse click at TutorialArrow physicTarget (debug)
             if (DebugMode && InputManager.TryConsumeKeyDown(KeyCode.F9))
             {
@@ -303,6 +329,18 @@ namespace DuelLinksAccess
             // Key consumption via InputManager prevents conflicts with other handlers.
             _duelHandler?.Update();
 
+            // Pack opening: a 3D scene of taps and swipes, no UI buttons.
+            _openPackHandler?.Update();
+            if (_openPackHandler?.IsActive == true) return;
+
+            // PvP matchmaking: status text and a Cancel button
+            _pvpMatchingHandler?.Update();
+            if (_pvpMatchingHandler?.IsActive == true) return;
+
+            // Login card pick: unlabeled face-down cards, may sit on the dialog stack.
+            _loginCardTurnHandler?.Update();
+            if (_loginCardTurnHandler?.IsActive == true) return;
+
             // Dialog handler — also handles duel dialogs (Yes/No, effect selection)
             _dialogHandler?.Update();
             if (_dialogHandler?.IsActive == true) return;
@@ -332,6 +370,13 @@ namespace DuelLinksAccess
             _cardCatalogHandler?.Update();
             if (_cardCatalogHandler?.IsActive == true) return;
 
+            // Duel Studio Skill List — virtualized list read from its data
+            _skillListHandler?.Update();
+            if (_skillListHandler?.IsActive == true) return;
+
+            _demoListHandler?.Update();
+            if (_demoListHandler?.IsActive == true) return;
+
             // The ChangeCard trade's final "Select the card to exchange" screen
             // (CardTransfer) — its Trade button isn't a scannable Selectable.
             _cardTransferHandler?.Update();
@@ -343,7 +388,7 @@ namespace DuelLinksAccess
             // toggle to browse-all mode. When IsActive is false (browse-all
             // fallback or off-screen), SBH takes over below.
             _homeHandler?.Update();
-            if (_homeHandler?.IsActive == true) return;
+            if (_homeHandler?.IsActive == true || _homeHandler?.IsPendingActivation == true) return;
 
             // Generic screen button handler — fallback for non-dialog, non-duel screens
             _screenButtonHandler?.Update();
@@ -458,10 +503,12 @@ namespace DuelLinksAccess
                         if (elapsed >= 1.5f)
                         {
                             _orphanArrowAnnounced = true;
-                            // Prefer the SBH item label (live, post-dedup) over the
-                            // ipclick GO label (may be a static parent like "ステージ").
+                            // Prefer the label of the list the user is in (Home
+                            // list, then SBH) over the ipclick GO label, so the
+                            // announced name is the one found when navigating.
                             var ipclickGo = GetIpclickGO(arrowVc);
-                            string liveLabel = _screenButtonHandler?.GetLabelForDescendant(ipclickGo);
+                            string liveLabel = _homeHandler?.GetLabelForTarget(ipclickGo)
+                                ?? _screenButtonHandler?.GetLabelForDescendant(ipclickGo);
                             bool sbhActiveNoTarget = _screenButtonHandler?.IsActive == true
                                 && string.IsNullOrEmpty(liveLabel);
                             string msg;
@@ -998,16 +1045,19 @@ namespace DuelLinksAccess
         {
             try
             {
-                // Unity: (0,0)=bottom-left client. Windows: (0,0)=top-left screen.
-                int clientX = (int)unityPos.x;
-                int clientY = Screen.height - (int)unityPos.y;
+                var hwnd = FindWindow(null, "Yu-Gi-Oh! DUEL LINKS");
+                if (hwnd == System.IntPtr.Zero) hwnd = GetActiveWindow();
+
+                // The window is larger than the rendered picture in fullscreen
+                RECT client = default;
+                if (hwnd != System.IntPtr.Zero) GetClientRect(hwnd, out client);
+                var (clientX, clientY) = WindowClickMapper.ToClient(
+                    unityPos.x, unityPos.y, Screen.width, Screen.height,
+                    client.Right, client.Bottom);
 
                 POINT pt;
                 pt.X = clientX;
                 pt.Y = clientY;
-                var hwnd = FindWindow(null, "Yu-Gi-Oh! DUEL LINKS");
-                if (hwnd == System.IntPtr.Zero) hwnd = GetActiveWindow();
-
                 if (hwnd == System.IntPtr.Zero || !ClientToScreen(hwnd, ref pt))
                 {
                     DebugLogger.Log(LogCategory.Game, "Main",
@@ -1027,7 +1077,8 @@ namespace DuelLinksAccess
                 DebugLogger.Log(LogCategory.Game, "Main",
                     $"Hardware mouse ({reason}): click at screen ({pt.X}, {pt.Y}) " +
                     $"from Unity ({unityPos.x:F0}, {unityPos.y:F0}), " +
-                    $"SetForegroundWindow={fg}");
+                    $"render {Screen.width}x{Screen.height}, " +
+                    $"window {client.Right}x{client.Bottom}, SetForegroundWindow={fg}");
 
                 SetCursorPos(pt.X, pt.Y);
                 mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, System.UIntPtr.Zero);
@@ -1377,6 +1428,12 @@ namespace DuelLinksAccess
         // Windows API for hardware mouse simulation
         [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
         private struct POINT { public int X; public int Y; }
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool GetClientRect(System.IntPtr hWnd, out RECT lpRect);
 
         [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Auto)]
         private static extern System.IntPtr FindWindow(string lpClassName, string lpWindowName);

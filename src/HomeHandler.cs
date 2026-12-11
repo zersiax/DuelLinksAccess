@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
+using MelonLoader;
 using UnityEngine;
 using UnityEngine.UI;
 using Il2CppYgomGame.Menu;
@@ -33,16 +34,31 @@ namespace DuelLinksAccess
     ///                 ScreenButtonHandler so the user can reach raw items not
     ///                 in the curated list). Press B again to return.
     /// </summary>
-    public class HomeHandler
+    public partial class HomeHandler
     {
         #region Types
 
         private sealed class HomeItem
         {
             public string Label;
+
+            /// <summary>
+            /// Optional label read at announce time, for items whose state
+            /// changes while the list stays built (Standard Duelist gauge).
+            /// </summary>
+            public Func<string> LiveLabel;
             public Action Activate;
             public bool IsAreaSelector;
             public bool IsCharaSelector;
+
+            /// <summary>
+            /// Character, event or building on the map. The game destroys and
+            /// recreates these while the map stays open, so Go can go stale.
+            /// </summary>
+            public bool IsMapObject;
+
+            /// <summary>Whether the map object behind this item is gone.</summary>
+            public bool IsStale => IsMapObject && Go == null;
 
             /// <summary>
             /// Underlying scene GameObject for this item (the Button GO, the
@@ -63,6 +79,9 @@ namespace DuelLinksAccess
         private int _focusIndex;
 
         private string _lastVcName = "";
+        private bool _seriesPanelOpening;
+        // When to rebuild after map objects were destroyed, or <= 0
+        private float _mapRefreshAt = -1f;
 
         // Map / character selector tracking
         private int _mapAreaIndex;
@@ -100,6 +119,23 @@ namespace DuelLinksAccess
         // async, so the curated list is rebuilt without re-announcing.
         private float _quietRebuildAt = -1f;
 
+        // Area watch after an activation on the World map. The footer tabs
+        // (Gate / PvP Arena / Shop / Duel Studio) only move the camera when
+        // their area is not the current one, with no VC change — the list
+        // must be rebuilt for the new area's objects.
+        private float _areaWatchUntil = -1f;
+        private MapArea _areaWatchFrom = MapArea.None;
+        private const float AreaWatchSeconds = 2.5f;
+
+        // Billboards (NPCs, event pins) spawn a few seconds after the
+        // World map opens after login, so the first list can have none.
+        // Retry quietly until they appear. _mapObjectCount is -1 when the
+        // last build was not the World map list. Counts billboards only.
+        private int _mapObjectCount = -1;
+        private float _mapRetryAt = -1f;
+        private int _mapRetries;
+        private const int MapRetryMax = 8;
+
         // Unmapped billboards already logged this session, keyed per object
         // (GO name + no + res). Keying on type + npcID collapsed all four
         // street event objects (type=7, npcID=0) into one log line in the
@@ -116,6 +152,21 @@ namespace DuelLinksAccess
         /// Main.UpdateHandlers uses this to gate ScreenButtonHandler.
         /// </summary>
         public bool IsActive { get; private set; }
+
+        // Deadline for the pending-activation window opened by StartScan.
+        private float _pendingUntil;
+        private const float PendingActivationSeconds = 2f;
+
+        /// <summary>
+        /// True for a short, bounded window after the curated scan starts and
+        /// before it activates. Main.UpdateHandlers holds ScreenButtonHandler
+        /// back during it, otherwise SBH's faster scan announces a raw
+        /// "N items" list just before the curated "Home screen" list.
+        /// </summary>
+        public bool IsPendingActivation =>
+            !IsActive && !_sbhFallback && !_scanDone
+            && GameStateTracker.CurrentScreen == GameScreen.Home
+            && Time.unscaledTime < _pendingUntil;
 
         #endregion
 
@@ -145,8 +196,10 @@ namespace DuelLinksAccess
             // safety net.
             if (IsTutorialArrowActive())
             {
+                // The world-switch panel and the button that opens it are
+                // curated too, so tutorials about them keep the list.
                 bool inCharaPanel = FindActiveViewController<HomeViewController>() != null;
-                if (!inCharaPanel)
+                if (!inCharaPanel && !IsSeriesPanelOpen() && !ArrowTargetsWorldSwitch())
                 {
                     if (_wasActive || IsActive || _items.Count > 0)
                     {
@@ -155,6 +208,7 @@ namespace DuelLinksAccess
                         _items.Clear();
                         _scanDone = false;
                         _lastVcName = "";
+                        _pendingUntil = 0f;
                         DebugLogger.Log(LogCategory.Handler, "Home",
                             "Tutorial arrow on World map — suspending curated mode");
                     }
@@ -201,6 +255,14 @@ namespace DuelLinksAccess
                 }
             }
 
+            if (_areaWatchUntil > 0f)
+                CheckAreaWatch();
+
+            if (_mapRetryAt > 0f && Time.unscaledTime >= _mapRetryAt)
+                RetryMapObjects();
+
+            RefreshStaleMapObjects();
+
             // Delayed scan — keep retrying until the view supplies content.
             if (!_scanDone)
             {
@@ -245,6 +307,7 @@ namespace DuelLinksAccess
             _focusIndex = 0;
             _scanDone = false;
             _scanDelay = 0.6f;
+            _pendingUntil = Time.unscaledTime + PendingActivationSeconds;
         }
 
         private void Activate()
@@ -254,10 +317,87 @@ namespace DuelLinksAccess
             AnnounceList();
             DebugLogger.Log(LogCategory.Handler, "Home",
                 $"Activated curated mode with {_items.Count} items");
+
+            _mapRetries = 0;
+            _mapRetryAt = _mapObjectCount == 0 ? Time.unscaledTime + 1f : -1f;
+        }
+
+        /// <summary>
+        /// Rebuilds the World map list while it has no map objects yet,
+        /// keeping focus on the same item, and says how many items the list
+        /// has once they appear.
+        /// </summary>
+        private void RetryMapObjects()
+        {
+            _mapRetryAt = -1f;
+            if (!IsActive || _items.Count == 0) return;
+
+            if (!RebuildKeepingFocus(out _)) return;
+
+            if (_mapObjectCount > 0)
+            {
+                DebugLogger.Log(LogCategory.Handler, "Home",
+                    $"Map objects appeared after {_mapRetries + 1} retries: {_mapObjectCount}");
+                ScreenReader.SayQueued(Loc.Get("home_map_loaded", _items.Count));
+                return;
+            }
+            if (_mapObjectCount == 0 && ++_mapRetries < MapRetryMax)
+                _mapRetryAt = Time.unscaledTime + 1f;
+        }
+
+        /// <summary>
+        /// Rebuilds the list after the game replaced its map objects (it does
+        /// so when duelists or events change, also behind a dialog). Waits a
+        /// moment first, because the new ones load asynchronously.
+        /// </summary>
+        private void RefreshStaleMapObjects()
+        {
+            const float reloadTime = 1f;
+            if (!IsActive || !_scanDone) return;
+            if (_mapRefreshAt <= 0f)
+            {
+                if (_items.Exists(i => i.IsStale)) _mapRefreshAt = Time.unscaledTime + reloadTime;
+                return;
+            }
+            if (Time.unscaledTime < _mapRefreshAt) return;
+
+            _mapRefreshAt = -1f;
+            if (!RebuildKeepingFocus(out bool focusKept))
+            {
+                StartScan();
+                return;
+            }
+            DebugLogger.Log(LogCategory.Handler, "Home",
+                $"Map objects were replaced: {_items.Count} items, focus kept={focusKept}");
+            if (_mapObjectCount == 0)
+            {
+                _mapRetries = 0;
+                _mapRetryAt = Time.unscaledTime + reloadTime;
+            }
+            // Enter would act on something else than what was last read
+            if (!focusKept) ScreenReader.SayQueued(_items[_focusIndex].Label);
+        }
+
+        /// <summary>
+        /// Rebuilds the list and stays on the item with the same label, or at
+        /// the same place when it is gone. False when nothing was found.
+        /// </summary>
+        private bool RebuildKeepingFocus(out bool focusKept)
+        {
+            int oldIndex = _focusIndex;
+            string oldLabel = oldIndex < _items.Count ? _items[oldIndex].Label : null;
+            focusKept = false;
+            if (!TryBuildItems()) return false;
+
+            int index = _items.FindIndex(i => i.Label == oldLabel);
+            focusKept = index >= 0;
+            _focusIndex = focusKept ? index : Mathf.Clamp(oldIndex, 0, _items.Count - 1);
+            return true;
         }
 
         private void Deactivate()
         {
+            _mapRefreshAt = -1f;
             IsActive = false;
             _wasActive = false;
             _sbhFallback = false;
@@ -267,6 +407,8 @@ namespace DuelLinksAccess
             _seriesPanelWasOpen = false;
             _seriesPanelDumped = false;
             _quietRebuildAt = -1f;
+            _areaWatchUntil = -1f;
+            _mapRetryAt = -1f;
             DebugLogger.Log(LogCategory.Handler, "Home", "Deactivated");
         }
 
@@ -293,6 +435,8 @@ namespace DuelLinksAccess
 
         private void ProcessInput()
         {
+            if (HandleEventsPaneKeys()) return;
+
             if (InputManager.TryConsumeKeyDown(KeyCode.Space))
             {
                 ScreenReader.Say(Loc.Get("screen_rescan"));
@@ -364,6 +508,21 @@ namespace DuelLinksAccess
             if (item.Activate == null) return;
 
             _operationCooldown = OperationCooldownTime;
+            if (item.IsStale)
+            {
+                // Replaced since the list was built: act on its successor
+                string label = item.Label;
+                bool rebuilt = RebuildKeepingFocus(out bool found);
+                DebugLogger.Log(LogCategory.Handler, "Home",
+                    $"'{label}' was replaced by the game, found again={found}");
+                if (!found || _items[_focusIndex].IsStale)
+                {
+                    ScreenReader.Say(Loc.Get("home_map_object_gone", label));
+                    if (!rebuilt) StartScan();
+                    return;
+                }
+                item = _items[_focusIndex];
+            }
             ScreenReader.Say(item.Label);
 
             // Tutorial-arrow routing. If a TutorialArrow has its ipclick
@@ -378,6 +537,7 @@ namespace DuelLinksAccess
             // never advances unless ipclick also fires.
             TryFireArrowIpclickFor(item);
 
+            StartAreaWatch();
             try { item.Activate(); }
             catch (Exception ex)
             {
@@ -438,6 +598,32 @@ namespace DuelLinksAccess
         }
 
         /// <summary>
+        /// Label of the curated item a tutorial target belongs to, or null
+        /// when the list is not active or has no such item.
+        /// </summary>
+        public string GetLabelForTarget(GameObject target)
+        {
+            if (!IsActive || target == null) return null;
+            foreach (var item in _items)
+                if (IsSameOrRelated(target, item.Go)) return item.Label;
+            return null;
+        }
+
+        /// <summary>Whether the tutorial arrow points at the map's world-switch button.</summary>
+        private static bool ArrowTargetsWorldSwitch()
+        {
+            try
+            {
+                var namedManager = Il2CppYgomSystem.UI.ViewControllerManager.namedManager;
+                return namedManager != null
+                    && GameStateTracker.TryFindArrowAcrossManagers(
+                        namedManager, out var arrowVc, out _, out _)
+                    && Main.GetIpclickGO(arrowVc)?.name == "SeriesButton";
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
         /// Returns true if <paramref name="a"/> is the same GO as
         /// <paramref name="b"/>, an ancestor, or a descendant. Used to
         /// match a TutorialArrow's ipclick handler GO against a curated
@@ -476,6 +662,7 @@ namespace DuelLinksAccess
         {
             _items.Clear();
             _focusIndex = 0;
+            _mapObjectCount = -1;
 
             // Character detail panel takes priority over world map when both exist
             var homeVc = FindActiveViewController<HomeViewController>();
@@ -504,6 +691,14 @@ namespace DuelLinksAccess
                 BuildSeriesPanelItems();
                 if (_items.Count > 0) return;
                 // Panel yielded nothing usable — fall through to the map list.
+            }
+
+            // Events side pane opened from the Events button.
+            if (_eventsPaneOpen)
+            {
+                BuildEventsPaneItems();
+                if (_items.Count > 0) return;
+                _eventsPaneOpen = false;
             }
 
             SyncMapAreaIndex();
@@ -545,8 +740,12 @@ namespace DuelLinksAccess
             AddButtonByName(view.gameObject, "DuelShortcut2", Loc.Get("home_duel_shortcut"));
             AddButtonByName(view.gameObject, "DuelShortcut3", Loc.Get("home_duel_shortcut"));
 
-            AddDirectButton(view.ArrowLButton, Loc.Get("home_area_left"));
-            AddDirectButton(view.ArrowRButton, Loc.Get("home_area_right"));
+            // Area arrows go through TryMoveArea (same as Left/Right on the
+            // area selector) so the area is announced and the list rebuilt
+            // for the new area's characters — a bare click moved the camera
+            // but left the old area's list in place.
+            AddAreaArrowButton(view.ArrowLButton, Loc.Get("home_area_left"), -1);
+            AddAreaArrowButton(view.ArrowRButton, Loc.Get("home_area_right"), 1);
 
             // Header buttons. Events button shows a badge count when active
             // events / notices are present.
@@ -554,9 +753,23 @@ namespace DuelLinksAccess
             string eventsBadge = ReadChildBadge(view.generalInfomationButton);
             if (!string.IsNullOrEmpty(eventsBadge))
                 eventsLabel = $"{eventsLabel} ({eventsBadge})";
+            int beforeEvents = _items.Count;
             AddButton(view.gameObject,
                 "Layer4/SingleHeaderBG/GeneralInfomationButton/YgomButton",
                 "GeneralInfomationButton", eventsLabel);
+            // On PC the events list is the side pane, always shown; the
+            // button opens it as its own list (HomeHandler.Events.cs).
+            // The pane is pushed some time after the map list is first
+            // built, so look for it on Enter, not here.
+            if (_items.Count > beforeEvents)
+            {
+                var gameClick = _items[_items.Count - 1].Activate;
+                _items[_items.Count - 1].Activate = () =>
+                {
+                    if (GetEventsPane() != null) OpenEventsPane();
+                    else gameClick?.Invoke();
+                };
+            }
             AddButton(view.gameObject,
                 "Layer4/SingleHeaderBG/HeaderButtons/PresentButton",
                 "PresentButton", Loc.Get("home_gifts"));
@@ -569,9 +782,17 @@ namespace DuelLinksAccess
             AddButton(view.gameObject,
                 "Layer4/SingleHeaderBG/HeaderButtons/OptionButton",
                 "OptionButton", Loc.Get("home_option"));
+            // NeuronCode is the Standard Duelist gauge (lit icons = duelists
+            // on the map); tapping it opens the Items dialog (Duel Orb,
+            // Vagrant, Bonus Duelist, Master Gate Key).
             AddButton(view.gameObject,
                 "Layer4/SingleHeaderBG/NeuronCode(Clone)",
                 "NeuronCode", Loc.Get("home_neuron_code"));
+            if (_items.Count > 0 && _items[_items.Count - 1].Go?.name == "NeuronCode(Clone)")
+            {
+                var gauge = _items[_items.Count - 1].Go.GetComponent<Il2CppYgomGame.Single.NeuronCode>();
+                if (gauge != null) _items[_items.Count - 1].LiveLabel = () => DuelistGaugeLabel(gauge);
+            }
 
             // Menu / shortcut / settings cluster — opens secondary panels.
             // ShortCut surfaces Card Trader EX, Replay, Card List, Card
@@ -700,8 +921,9 @@ namespace DuelLinksAccess
 
                 _items.Add(new HomeItem
                 {
+                    // No Go: the panel contains every world logo, so a tutorial
+                    // arrow on one of them would match this item as well
                     Label = Loc.Get("home_series_cancel"),
-                    Go = panel.gameObject,
                     Activate = () =>
                     {
                         try { Il2CppYgomGame.Single.OverLap.SeriesChangePanel.Close(); }
@@ -724,7 +946,7 @@ namespace DuelLinksAccess
         }
 
         /// <summary>Maps the world node's raw name to a spoken series name.</summary>
-        private static string FriendlySeriesName(string raw)
+        internal static string FriendlySeriesName(string raw)
         {
             switch ((raw ?? "").ToUpperInvariant())
             {
@@ -838,13 +1060,10 @@ namespace DuelLinksAccess
         }
 
         /// <summary>
-        /// Opens the series/world change panel by calling the game's own
-        /// OnOpenSeriesChangePanel() directly (the prior hardware-click path
-        /// no longer opens it). Dumps the world-switch UI objects present in the
-        /// Single subtree first, so if the method also fails to open the panel
-        /// the next log reveals what actually handles world switching now (e.g.
-        /// a SingleOverLap overlay). The existing scan detects and curates the
-        /// panel once it becomes active.
+        /// Opens the world-switch panel: through the game's own method, or
+        /// with a real click while a tutorial arrow points at the button (the
+        /// tutorial waits for the tap). EnsureSeriesPanelOpens checks the
+        /// result; the scan curates the panel once it is there.
         /// </summary>
         private void OpenSeriesChangePanel(SingleViewController view)
         {
@@ -857,16 +1076,52 @@ namespace DuelLinksAccess
                     "OpenSeriesChangePanel: panel already open — not re-opening");
                 return;
             }
-            try
+            if (_seriesPanelOpening) return;
+            MelonCoroutines.Start(EnsureSeriesPanelOpens(view, ArrowTargetsWorldSwitch()));
+        }
+
+        /// <summary>
+        /// Tries to open the world-switch panel one way and, if it did not
+        /// appear, the other way. The panel loads asynchronously, so the
+        /// second try waits: two panels would stack otherwise.
+        /// </summary>
+        private System.Collections.IEnumerator EnsureSeriesPanelOpens(
+            SingleViewController view, bool clickFirst)
+        {
+            const float panelTimeout = 2.5f;
+            _seriesPanelOpening = true;
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                view.OnOpenSeriesChangePanel();
+                bool click = clickFirst == (attempt == 0);
                 DebugLogger.Log(LogCategory.Handler, "Home",
-                    "OpenSeriesChangePanel: OnOpenSeriesChangePanel() called");
+                    $"OpenSeriesChangePanel: attempt {attempt + 1}, click={click}");
+                if (click)
+                    HardwareClickByName(view.gameObject, "SeriesLogo", null);
+                else
+                    CallOpenSeriesPanel(view);
+
+                float deadline = Time.unscaledTime + panelTimeout;
+                while (Time.unscaledTime < deadline && GetSeriesPanel() == null)
+                    yield return null;
+
+                // Leaving the map also ends it: the tap led somewhere else
+                if (GetSeriesPanel() != null || view == null || !view.gameObject.activeInHierarchy)
+                {
+                    _seriesPanelOpening = false;
+                    yield break;
+                }
             }
+            _seriesPanelOpening = false;
+            ScreenReader.Say(Loc.Get("home_series_failed"));
+        }
+
+        private static void CallOpenSeriesPanel(SingleViewController view)
+        {
+            try { view.OnOpenSeriesChangePanel(); }
             catch (Exception ex)
             {
                 DebugLogger.Log(LogCategory.Handler, "Home",
-                    $"OpenSeriesChangePanel: OnOpenSeriesChangePanel() threw {ex.Message}");
+                    $"OnOpenSeriesChangePanel failed: {ex.Message}");
             }
         }
 
@@ -874,8 +1129,11 @@ namespace DuelLinksAccess
         {
             var area = GetCurrentMapArea();
             // Billboards (characters) — filter to current area so we don't
-            // surface NPCs from other neighborhoods.
+            // surface NPCs from other neighborhoods. These are the objects
+            // that spawn late after login; their count drives the retry.
+            int before = _items.Count;
             AddMapObjects<BillboardObject>(area);
+            _mapObjectCount = _items.Count - before;
             // Permanent destinations (no area filter — only one of each)
             AddMapObjects<GateTouchObject>(null);
             AddMapObjects<GateTouchObjectDSOD>(null);
@@ -980,6 +1238,7 @@ namespace DuelLinksAccess
                 {
                     Label = label,
                     Go = mapObj.gameObject,
+                    IsMapObject = true,
                     Activate = () => ActivateMapObject(captured)
                 });
             }
@@ -1288,24 +1547,15 @@ namespace DuelLinksAccess
             return null;
         }
 
-        private void AddDirectButton(YgomButton btn, string label)
+
+        private void AddAreaArrowButton(YgomButton btn, string label, int direction)
         {
             if (btn?.gameObject == null || !btn.gameObject.activeInHierarchy) return;
-            var captured = btn;
             _items.Add(new HomeItem
             {
                 Label = label,
                 Go = btn.gameObject,
-                Activate = () =>
-                {
-                    try { captured.OnPointerClick(new UnityEngine.EventSystems.PointerEventData(
-                        UnityEngine.EventSystems.EventSystem.current)); }
-                    catch (Exception ex)
-                    {
-                        DebugLogger.Log(LogCategory.Handler, "Home",
-                            $"YgomButton click failed label={label}: {ex.Message}");
-                    }
-                }
+                Activate = () => TryMoveArea(direction)
             });
         }
 
@@ -1339,6 +1589,10 @@ namespace DuelLinksAccess
                 return;
             }
 
+            // Announced and rebuilt here — the activation area watch must
+            // not repeat it.
+            _areaWatchUntil = -1f;
+
             // Re-sync from the game manager — currentArea() is the source
             // of truth once the arrow handler ran.
             SyncMapAreaIndex();
@@ -1348,6 +1602,52 @@ namespace DuelLinksAccess
             ScreenReader.Say(Loc.Get("home_area_changed", label));
 
             // Different NPCs for the new area — rebuild
+            StartScan();
+        }
+
+        /// <summary>
+        /// Remembers the current map area before an activation on the World
+        /// map so CheckAreaWatch can tell when the click moved the camera.
+        /// </summary>
+        private void StartAreaWatch()
+        {
+            _areaWatchUntil = -1f;
+            if (FindActiveViewController<SingleViewController>() == null) return;
+            if (FindActiveViewController<HomeViewController>() != null) return;
+            try
+            {
+                var mgr = Single3DManager.Instance;
+                if (mgr == null) return;
+                _areaWatchFrom = mgr.currentArea();
+                _areaWatchUntil = Time.unscaledTime + AreaWatchSeconds;
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log(LogCategory.Handler, "Home",
+                    $"StartAreaWatch failed: {ex.Message}");
+            }
+        }
+
+        private void CheckAreaWatch()
+        {
+            if (Time.unscaledTime > _areaWatchUntil)
+            {
+                _areaWatchUntil = -1f;
+                return;
+            }
+            try
+            {
+                var mgr = Single3DManager.Instance;
+                if (mgr == null || mgr.currentArea() == _areaWatchFrom) return;
+            }
+            catch { return; }
+
+            _areaWatchUntil = -1f;
+            SyncMapAreaIndex();
+            string label = GetAreaLabel();
+            DebugLogger.Log(LogCategory.Handler, "Home",
+                $"Area changed by activation: {_areaWatchFrom} -> {label}, rebuilding");
+            ScreenReader.Say(Loc.Get("home_area_changed", label));
             StartScan();
         }
 
@@ -1775,6 +2075,7 @@ namespace DuelLinksAccess
             {
                 DebugLogger.Log(LogCategory.Handler, "Home",
                     $"ActivateMapObject failed: {ex.Message}");
+                ScreenReader.SayQueued(Loc.Get("home_map_object_failed"));
             }
         }
 
@@ -1875,10 +2176,37 @@ namespace DuelLinksAccess
 
         #region Announcements
 
+        /// <summary>
+        /// "Standard Duelists: 6 of 10" plus the gauge's own timer text and
+        /// boost / Master Gate Key state, read live from NeuronCode.
+        /// </summary>
+        private static string DuelistGaugeLabel(Il2CppYgomGame.Single.NeuronCode gauge)
+        {
+            if (gauge == null || gauge.gameObject == null) return null;
+            var parts = new List<string>
+            {
+                Loc.Get("home_duelist_gauge", gauge.nowMob, gauge.maxMob)
+            };
+            string t = gauge.text != null && gauge.text.gameObject.activeInHierarchy
+                ? LabelExtractor.StripRichText(gauge.text.text)?.Trim() : null;
+            if (!string.IsNullOrEmpty(t)) parts.Add(t);
+            if (gauge.isBoost)
+            {
+                string b = gauge.boostText != null && gauge.boostText.gameObject.activeInHierarchy
+                    ? LabelExtractor.StripRichText(gauge.boostText.text)?.Trim() : null;
+                parts.Add(string.IsNullOrEmpty(b) ? Loc.Get("home_duelist_boost") : Loc.Get("home_duelist_boost_time", b));
+            }
+            if (gauge.isMasterKey) parts.Add(Loc.Get("home_master_key_active"));
+            parts.Add(Loc.Get("home_duelist_items"));
+            return string.Join(", ", parts);
+        }
+
         private void AnnounceList()
         {
             if (_items.Count == 0) return;
-            ScreenReader.Say(Loc.Get("home_items", _items.Count));
+            ScreenReader.Say(_eventsPaneOpen
+                ? Loc.Get("home_events_pane", _items.Count)
+                : Loc.Get("home_items", _items.Count));
             AnnounceCurrentItem();
         }
 
@@ -1886,8 +2214,13 @@ namespace DuelLinksAccess
         {
             if (_items.Count == 0) return;
             var item = _items[_focusIndex];
+            string label = item.Label;
+            if (item.LiveLabel != null)
+            {
+                try { label = item.LiveLabel() ?? label; } catch { }
+            }
             ScreenReader.Say(Loc.Get("home_item",
-                _focusIndex + 1, _items.Count, item.Label));
+                _focusIndex + 1, _items.Count, label));
         }
 
         private static void AnnounceGemBalance()

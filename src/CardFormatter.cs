@@ -37,7 +37,7 @@ namespace DuelLinksAccess
 
                     string attrText = content.GetAttributeText(attr);
                     string typeText = content.GetTypeText(type);
-                    string kindText = content.GetKindText(kind);
+                    string kindText = KindText(content, kind);
                     string progression = CardProgressionFormatter.Format(
                         level, rank, link);
                     string combatStats = CardProgressionFormatter
@@ -49,7 +49,7 @@ namespace DuelLinksAccess
                 else
                 {
                     var icon = content.GetIcon(mrk);
-                    string kindText = content.GetKindText(kind);
+                    string kindText = KindText(content, kind);
 
                     if (icon != Content.Icon.Null)
                     {
@@ -106,6 +106,23 @@ namespace DuelLinksAccess
             {
                 return Loc.Get("duel_unknown_card");
             }
+        }
+
+        /// <summary>
+        /// The game's localized kind text ("Effect", "Spell Card", ...). The
+        /// game returns an empty string for some spell/trap kinds (Normal
+        /// Trap in the deck editor read "Lightforce Sword, , "); fall back to
+        /// the mod's own Spell / Trap words then.
+        /// </summary>
+        public static string KindText(Content content, Content.Kind kind)
+        {
+            string text = null;
+            try { text = content?.GetKindText(kind); }
+            catch { }
+            if (!string.IsNullOrWhiteSpace(text)) return text.Trim();
+            if (kind == Content.Kind.Magic) return Loc.Get("card_kind_spell");
+            if (kind == Content.Kind.Trap) return Loc.Get("card_kind_trap");
+            return "";
         }
 
         /// <summary>

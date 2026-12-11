@@ -20,7 +20,7 @@ namespace DuelLinksAccess
     ///   tutorials), reads text aloud and lets Enter/Space advance by simulating a click.
     ///   Polls for text changes to auto-read new dialogue.
     /// </summary>
-    public class ScreenButtonHandler
+    public partial class ScreenButtonHandler
     {
         #region Fields
 
@@ -40,14 +40,26 @@ namespace DuelLinksAccess
         private int _currentMapArea = 0;
         private static readonly string[] _mapAreaNames = { "Street", "Alley", "Park", "Shop" };
 
-        // Result screen delayed rescan (after NEXT button press)
-        private float _resultRescanTimer = -1f;
-
         // Debounce for the scenario hardware-click advance fallback.
         private float _scenarioFallbackUntil;
+        // Script position at the last press in a scene that shows nothing
+        private string _lastSilentScenarioStep;
 
         // Tab-aware rescan: after clicking a tab button, force rescan
         private float _tabRescanDelay = -1f;
+        // Speech line of an NPC guide overlay (DDGuide) scanned past; read
+        // once on entry. _lastOverlayText stops a rescan from repeating it.
+        private string _overlayText;
+        private string _lastOverlayText;
+        // Item to keep focus on across the next rescan (an accordion header
+        // that just expanded / collapsed its group in place).
+        private GameObject _refocusGo;
+        // Late-button pickup on Htjson pages: seconds left in the window and
+        // time to the next check (login-bonus NEXT activates after the scan).
+        private float _lateButtonWindow = -1f;
+        private float _lateButtonTimer;
+        private const float LateButtonWindowSeconds = 6f;
+        private const float LateButtonCheckInterval = 1f;
 
         // True while the current HtjsonPage is the Chronicle "Special
         // Processing" customization page. Its category tabs (Card Selection,
@@ -84,7 +96,7 @@ namespace DuelLinksAccess
 
         #region Types
 
-        private enum ItemType { Button, Slider, MapObject }
+        private enum ItemType { Button, Slider, MapObject, Text }
 
         private class ScreenItem
         {
@@ -92,6 +104,10 @@ namespace DuelLinksAccess
             public string Label;
             public ItemType Type;
             public Slider SliderComponent;
+            // Card shown by this item (side-pane reward / pack lists), 0 if none.
+            public int CardMrk;
+            // Tab without a Selectable (Gate level tabs), null if none.
+            public Il2CppYgomSystem.UI.YgomTabButton Tab;
         }
 
         #endregion
@@ -155,8 +171,45 @@ namespace DuelLinksAccess
                 && now - _lastUpdateAt > 1f
                 && currentVc == _lastVcName
                 && currentVc.Contains("Scenario");
+            // Resuming after a dialog closed over the same, still-live, already
+            // scanned screen (e.g. a reward popup over a campaign page): the
+            // screen-change announcement fires again but nothing said where
+            // focus is. Re-read the focused item; scan state is left untouched.
+            bool listResume = _lastUpdateAt >= 0f
+                && now - _lastUpdateAt > 1f
+                && currentVc == _lastVcName
+                && !currentVc.Contains("Scenario")
+                && _scanned && !_textMode && _items.Count > 0
+                && LabelExtractor.IsAlive(_screenRoot);
             _lastUpdateAt = now;
-
+            if (listResume)
+            {
+                int idx = Math.Min(Math.Max(_focusIndex, 0), _items.Count - 1);
+                if (!LabelExtractor.IsAlive(_items[idx].Go))
+                {
+                    // The page rebuilt its rows while blocked (gift box after
+                    // a receive): the cached items are dead — scan again.
+                    DebugLogger.Log(LogCategory.Handler, "ScreenBtn",
+                        "Resumed after blocked period, rows rebuilt — rescanning");
+                    ForceRowRescan();
+                }
+                else if (_screenRoot.name == "Gate")
+                {
+                    // Gate dialogs (duelist list, reward multiplier) change
+                    // the duelist, level or cost in place: rescan, keep focus.
+                    DebugLogger.Log(LogCategory.Handler, "ScreenBtn",
+                        "Resumed over Gate — rescanning in place");
+                    _refocusGo = _items[idx].Go;
+                    _gateRefreshPending = true;
+                    _tabRescanDelay = 0.3f;
+                }
+                else
+                {
+                    DebugLogger.Log(LogCategory.Handler, "ScreenBtn",
+                        "Resumed over scanned screen after blocked period — re-reading focus");
+                    AnnounceCurrentItem(queued: true);
+                }
+            }
             // Stale-root recovery: the underlying screen GameObject can be
             // destroyed and rebuilt while the content VC name stays the same
             // — e.g. a reward dialog closes and the campaign HtjsonPage
@@ -171,9 +224,21 @@ namespace DuelLinksAccess
             bool rootDestroyed = !ReferenceEquals(_screenRoot, null)
                 && !LabelExtractor.IsAlive(_screenRoot);
 
+            // An Htjson page pushed over (or popped back to) another one: the
+            // VC name stays "HtjsonPage", so only the instance tells
+            // (Player Info -> Items opened a page the list never noticed).
+            bool pageSwapped = !rootDestroyed && IsOtherHtjsonPageOnTop();
+
             // New screen or VC changed — start scan
-            if (currentVc != _lastVcName || scenarioResume || rootDestroyed)
+            if (currentVc != _lastVcName || scenarioResume || rootDestroyed || pageSwapped)
             {
+                if (pageSwapped)
+                {
+                    DebugLogger.Log(LogCategory.Handler, "ScreenBtn",
+                        "Another HtjsonPage is on top — rescanning");
+                    string title = GameStateTracker.ContentPageTitle();
+                    if (!string.IsNullOrEmpty(title)) ScreenReader.Say(title);
+                }
                 if (scenarioResume)
                     DebugLogger.Log(LogCategory.Handler, "ScreenBtn",
                         "Resumed over scenario root after blocked period — forcing rescan");
@@ -182,6 +247,7 @@ namespace DuelLinksAccess
                         "[ScreenBtn] Screen root destroyed while VC name unchanged " +
                         $"('{currentVc}') — forcing rescan to recover input");
                 _lastVcName = currentVc;
+                _downloadStartAnnounced = false;
                 _scanned = false;
                 _scanDelay = 0.5f;
                 _scanAttempts = 0;
@@ -195,8 +261,9 @@ namespace DuelLinksAccess
                 _pendingPollStableTime = 0f;
                 _items.Clear();
                 _screenRoot = null;
-                _resultRescanTimer = -1f;
+                ResetResultPage();
                 _tabRescanDelay = -1f;
+                _lateButtonWindow = -1f;
             }
 
             if (!_scanned)
@@ -215,8 +282,9 @@ namespace DuelLinksAccess
                     // only trivial nav items are present (2026-07-19 tester
                     // log: Found 1 item = Back, tutorial "select Main Box"
                     // step unreachable).
-                    bool awaitingLineup = IsAsyncLineupScreen()
-                        && HasOnlyTrivialItems() && _scanAttempts < 12;
+                    bool awaitingLineup = (IsAsyncListScreen()
+                        && HasOnlyTrivialItems() && _scanAttempts < 12)
+                        || IsAwaitingPvpBanners() || IsAwaitingFriendPanel();
 
                     if (LateContentRetryPolicy.ShouldRetry(
                         _items.Count, _textMode, false) || awaitingLineup)
@@ -238,7 +306,7 @@ namespace DuelLinksAccess
                             // Always-on: the next tester log should show the
                             // packs arriving (or not) over these retries.
                             MelonLogger.Msg(
-                                $"[ScreenBtn] ShopLineup awaiting async packs " +
+                                $"[ScreenBtn] {_screenRoot?.name} awaiting async list " +
                                 $"(attempt {_scanAttempts}, items={_items.Count})");
                             _scanDelay = 0.5f;
                         }
@@ -256,24 +324,29 @@ namespace DuelLinksAccess
                     else
                     {
                         _scanned = true;
+                        if (!_textMode && IsHtjsonPageRoot())
+                        {
+                            _lateButtonWindow = LateButtonWindowSeconds;
+                            _lateButtonTimer = LateButtonCheckInterval;
+                        }
                     }
                 }
             }
 
             // In text mode, poll for text changes to auto-read new dialogue
-            if (_textMode)
+            if (_textMode && !IsResultPage(_screenRoot))
                 PollTextChanges();
 
-            // Delayed rescan for result screens (after NEXT button animations)
-            if (_resultRescanTimer > 0f)
-            {
-                _resultRescanTimer -= Time.deltaTime;
-                if (_resultRescanTimer <= 0f && _screenRoot != null)
-                {
-                    ScanResultScreen(_screenRoot);
-                    _focusIndex = 0;
-                }
-            }
+            // First-run data download: announce when the START button appears.
+            // The download screen sits under a ScenarioPlayerPart demo.
+            // Data Redownload shows a quiz in button mode while it downloads,
+            // so poll there too (root GO "Download").
+            if (_textMode || (_screenRoot != null && _screenRoot.name == "Download"))
+                PollFirstDownload();
+
+            // Result pages animate and swap content in place
+            // (ScreenButtonHandler.Result.cs)
+            PollResultPage();
 
             // Tab-aware rescan: after clicking a tab button, rescan content
             if (_tabRescanDelay >= 0f)
@@ -290,12 +363,79 @@ namespace DuelLinksAccess
                 }
             }
 
+            if (_lateButtonWindow > 0f)
+            {
+                _lateButtonWindow -= Time.deltaTime;
+                _lateButtonTimer -= Time.deltaTime;
+                if (_lateButtonTimer <= 0f)
+                {
+                    _lateButtonTimer = LateButtonCheckInterval;
+                    if (_scanned && !_textMode && LabelExtractor.IsAlive(_screenRoot))
+                        AddLateButtons();
+                }
+            }
+
             ProcessInput();
         }
 
         #endregion
 
         #region Scanning
+
+        /// <summary>
+        /// True when the scanned root is an Htjson page (login bonus sheets,
+        /// campaign notices, gift box, shop lineup).
+        /// </summary>
+        private bool IsHtjsonPageRoot()
+        {
+            try
+            {
+                return _screenRoot != null
+                    && _screenRoot.GetComponent<Il2CppYgomGame.Htjson.HtjsonPageViewController>() != null;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// Appends buttons that became interactable after the scan (Htjson
+        /// pages enable NEXT / OK at the end of their intro animation) without
+        /// disturbing the current focus, and says what appeared.
+        /// </summary>
+        private void AddLateButtons()
+        {
+            int before = _items.Count;
+            FindButtons(_screenRoot);
+            if (_items.Count == before) return;
+
+            bool scenarioRoot = _screenRoot.name.Contains("Scenario");
+            for (int i = _items.Count - 1; i >= before; i--)
+            {
+                if (ShouldFilter(_items[i], scenarioRoot) || IsInsideEarlierItem(i, before))
+                {
+                    _items.RemoveAt(i);
+                    continue;
+                }
+                // A rebuilt button (Player Profile footer after returning from
+                // Friends): take over the dead entry with the same label in
+                // place instead of listing it twice.
+                string label = _items[i].Label;
+                int dead = _items.FindIndex(0, before, it => it.Label == label && !LabelExtractor.IsAlive(it.Go));
+                if (dead >= 0)
+                {
+                    _items[dead] = _items[i];
+                    _items.RemoveAt(i);
+                }
+            }
+
+            int added = _items.Count - before;
+            if (added <= 0) return;
+
+            DebugLogger.Log(LogCategory.Handler, "ScreenBtn",
+                $"Late buttons: {added} added after scan");
+            ScreenReader.SayQueued(added == 1
+                ? Loc.Get("dialog_button_enabled", _items[before].Label)
+                : Loc.Get("screen_items_added", added));
+        }
 
         /// <summary>
         /// Forces a fresh scan + re-announcement on the next Update, even if the
@@ -326,6 +466,41 @@ namespace DuelLinksAccess
         private bool IsAsyncLineupScreen()
         {
             return _screenRoot != null && _screenRoot.name == "ShopLineup";
+        }
+
+        /// <summary>
+        /// Screens whose list arrives after the VC opens: the shop lineup,
+        /// banner menus (ListMenuViewController — Duel Studio), deck select
+        /// and Customization, which show only Back on the first scan.
+        /// </summary>
+        private bool IsAsyncListScreen()
+        {
+            if (IsAsyncLineupScreen()) return true;
+            try
+            {
+                return _screenRoot != null
+                    && (_screenRoot.GetComponent<Il2CppYgomGame.Menu.ListMenuViewController>() != null
+                        || _screenRoot.GetComponent<Il2CppYgomGame.Deck.DeckSelectViewController>() != null
+                        || _screenRoot.GetComponent<Il2CppYgomGame.Menu.CustomizeViewController>() != null);
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// True when the late item at <paramref name="index"/> sits inside one
+        /// of the first <paramref name="count"/> items (a reward cell inside
+        /// a merged Duel Trials row): the row already reads it.
+        /// </summary>
+        private bool IsInsideEarlierItem(int index, int count)
+        {
+            var go = _items[index].Go;
+            if (go == null) return false;
+            for (int i = 0; i < count && i < _items.Count; i++)
+            {
+                var owner = _items[i].Go;
+                if (owner != null && owner != go && go.transform.IsChildOf(owner.transform)) return true;
+            }
+            return false;
         }
 
         /// <summary>
@@ -442,14 +617,56 @@ namespace DuelLinksAccess
                 if (GameStateTracker.CurrentScreen == GameScreen.Deck)
                     FindDeckItems(_screenRoot);
 
-                // Result screens: replace the generic button scan with structured text extraction
-                bool isResultScreen = _screenRoot.name == "ResultBasePage"
-                    || _screenRoot.name == "ReplayResult";
+                // Gate: name the icon buttons, add the level tabs and the
+                // key cost (see ScreenButtonHandler.Gate.cs)
+                if (_screenRoot.name == "Gate")
+                    RefineGateItems(_screenRoot);
+
+                // PvP Arena: deck button cleanup, Deck Info pane summary
+                if (_screenRoot.name == "PvpMainMenu")
+                    RefinePvpItems();
+
+                // Player Profile: statistics rows (ScreenButtonHandler.Profile.cs)
+                if (IsProfilePage(_screenRoot))
+                    AddProfileItems(_screenRoot);
+
+                // Item entries under a title bar (Player Info -> Items)
+                if (_screenRoot.name == "HtjsonPage")
+                    PrefixItemTitleBars();
+
+                // Friends: footer tabs and panel text (ScreenButtonHandler.Friend.cs)
+                if (_screenRoot.name == "Friend")
+                    AddFriendItems(_screenRoot);
+
+                // Duel Trials rows and the guide character's message
+                // (ScreenButtonHandler.Trials.cs)
+                if (IsDuelTrialsPage(_screenRoot))
+                    RefineDuelTrialsItems();
+                if (_screenRoot.name == "HtjsonPage")
+                    AddGuideCharaItem(_screenRoot);
+
+                // PC side pane card list (Gate rewards, pack contents)
+                AddRewardPaneItems();
+
+                // Result screens: replace the generic button scan with
+                // structured text extraction; PollResultPage reads it out
+                bool isResultScreen = IsResultPage(_screenRoot);
                 if (isResultScreen)
                     ScanResultScreen(_screenRoot);
 
                 DebugLogger.Log(LogCategory.Handler, "ScreenBtn",
                     $"Found {_items.Count} items");
+
+                bool refocused = _refocusGo != null;
+                bool refocusFound = false;
+                if (refocused)
+                {
+                    var keep = _refocusGo;
+                    _refocusGo = null;
+                    int idx = _items.FindIndex(it => it.Go == keep);
+                    if (idx >= 0) _focusIndex = idx;
+                    refocusFound = idx >= 0;
+                }
 
                 // Always-on shop-lineup instrumentation: dump the label list
                 // so the next tester log shows exactly what the pack scan
@@ -467,8 +684,9 @@ namespace DuelLinksAccess
                 // the Back button present), stay silent — the retry loop
                 // re-scans and announces once the packs populate, so we don't
                 // repeat "1 item" every half second.
-                bool suppressLineupAnnounce = IsAsyncLineupScreen()
-                    && HasOnlyTrivialItems() && _scanAttempts < 12;
+                bool suppressLineupAnnounce = (IsAsyncListScreen()
+                    && HasOnlyTrivialItems() && _scanAttempts < 12)
+                    || IsAwaitingPvpBanners() || IsAwaitingFriendPanel();
 
                 if (_items.Count > 0 && !isResultScreen && !suppressLineupAnnounce)
                 {
@@ -479,9 +697,16 @@ namespace DuelLinksAccess
                     // Htjson pages often have explanatory text alongside buttons
                     // (e.g. Duel Trials quiz descriptions, hint text). Capture it
                     // so T can re-read it, and announce on entry.
-                    if (_screenRoot.name == "HtjsonPage" || _screenRoot.name == "TutorialArrowPart")
+                    // Download: the redownload quiz question ("What is the
+                    // name of this card?"); ReadScreenText drops the counter.
+                    // Not after an in-place accordion rescan: the page didn't change.
+                    if (!refocused && (_screenRoot.name == "HtjsonPage" || _screenRoot.name == "TutorialArrowPart"
+                        || _screenRoot.name == "Download"))
                     {
-                        string pageText = ReadScreenText(_screenRoot);
+                        string pageText = ReadPageTextBesideItems(_screenRoot);
+                        // Only the page title again ("Your Item List"): already said
+                        if (pageText == GameStateTracker.ContentPageTitle())
+                            pageText = null;
                         if (!string.IsNullOrEmpty(pageText))
                         {
                             _lastReadText = pageText;
@@ -491,9 +716,38 @@ namespace DuelLinksAccess
                         }
                     }
 
+                    // PvP sub-menu description ("You can create, enter, or
+                    // spectate a room.")
+                    var pvpSubmenu = refocusFound ? null : GetPvpSubmenu();
+                    if (pvpSubmenu != null
+                        && pvpSubmenu.GetComponent<Il2CppYgomGame.Menu.PvpMenuHtjson>() != null)
+                    {
+                        string menuText = ReadPvpSubmenuText(pvpSubmenu);
+                        if (!string.IsNullOrEmpty(menuText))
+                        {
+                            _lastReadText = menuText;
+                            ScreenReader.SayQueued(menuText);
+                        }
+                    }
+
+                    // NPC guide line over the page (DDGuide), once per text.
+                    if (!string.IsNullOrEmpty(_overlayText) && _overlayText != _lastOverlayText)
+                    {
+                        _lastOverlayText = _overlayText;
+                        ScreenReader.SayQueued(_overlayText);
+                    }
+
                     AnnounceCurrentItem(queued: true);
                 }
-                else
+                // Result page whose button is not there yet: PollResultPage
+                // reads it; text mode only keeps Enter working meanwhile
+                else if (isResultScreen)
+                {
+                    _textMode = _items.Count == 0;
+                }
+                // While async content loads (suppressed), the retry rescans:
+                // reading the partial screen as text would leak stray lines.
+                else if (!suppressLineupAnnounce || _items.Count == 0)
                 {
                     // No buttons — try text mode for scenario/dialogue screens.
                     // Scenario roots: prefer the ADV message windows read via
@@ -626,28 +880,47 @@ namespace DuelLinksAccess
         /// Removes items that are likely notification badges, decorative elements,
         /// or other non-functional UI clutter.
         /// </summary>
+        // Scenario playback controls (▶ auto, ▶▶ fast forward, ⏭ skip). They
+        // appear some time after a scene starts; when a scan catches them the
+        // scene lands in button mode (labeled with the speaker's name) instead
+        // of text mode, so the dialogue is never read.
+        private static readonly HashSet<string> _scenarioControlNames = new()
+        {
+            "AutoButton(Clone)", "FastForwardButton(Clone)", "SkipButton(Clone)"
+        };
+
         private void FilterItems()
         {
-            _items.RemoveAll(item =>
+            bool scenarioRoot = _screenRoot != null && _screenRoot.name.Contains("Scenario");
+            _items.RemoveAll(item => ShouldFilter(item, scenarioRoot));
+        }
+
+        private bool ShouldFilter(ScreenItem item, bool scenarioRoot)
+        {
+            // Scenario playback controls: keep scenes in text mode
+            if (scenarioRoot && item.Go != null && _scenarioControlNames.Contains(item.Go.name))
             {
-                // Remove purely numeric labels (notification badges like "99", "1")
-                if (item.Type == ItemType.Button && item.Label.All(char.IsDigit))
-                {
-                    DebugLogger.Log(LogCategory.Handler, "ScreenBtn",
-                        $"Filter: removing numeric \"{item.Label}\" ({item.Go.name})");
-                    return true;
-                }
+                DebugLogger.Log(LogCategory.Handler, "ScreenBtn",
+                    $"Filter: removing scenario control {item.Go.name}");
+                return true;
+            }
+            // Remove purely numeric labels (notification badges like "99", "1")
+            if (item.Type == ItemType.Button && item.Label.All(char.IsDigit))
+            {
+                DebugLogger.Log(LogCategory.Handler, "ScreenBtn",
+                    $"Filter: removing numeric \"{item.Label}\" ({item.Go.name})");
+                return true;
+            }
 
-                // Remove Htjson TextArea elements with placeholder text ("ああああ...")
-                if (item.Go.name == "TextArea" && LabelExtractor.IsPlaceholderText(item.Label))
-                {
-                    DebugLogger.Log(LogCategory.Handler, "ScreenBtn",
-                        $"Filter: removing placeholder TextArea");
-                    return true;
-                }
+            // Remove Htjson TextArea elements with placeholder text ("ああああ...")
+            if (item.Go.name == "TextArea" && LabelExtractor.IsPlaceholderText(item.Label))
+            {
+                DebugLogger.Log(LogCategory.Handler, "ScreenBtn",
+                    $"Filter: removing placeholder TextArea");
+                return true;
+            }
 
-                return false;
-            });
+            return false;
         }
 
         /// <summary>
@@ -655,19 +928,23 @@ namespace DuelLinksAccess
         /// Extracts meaningful text (level, EXP, score, campaign info, player names/skills)
         /// and creates structured items with NEXT/OK/END buttons for navigation.
         /// The level-up rewards scrollable list is excluded (just "Lvl: N" milestone markers).
+        /// Returns the texts worth reading, in order; speaking is up to the caller.
         /// </summary>
-        private void ScanResultScreen(GameObject root)
+        private List<string> ScanResultScreen(GameObject root)
         {
+            var textParts = new List<string>();
+            var focused = _focusIndex >= 0 && _focusIndex < _items.Count
+                ? _items[_focusIndex].Go : null;
             _items.Clear();
 
             try
             {
                 var texts = root.GetComponentsInChildren<Text>(true);
-                if (texts == null) return;
+                if (texts == null) return textParts;
 
                 // Collect meaningful text, filtering out level-up milestone spam
-                var textParts = new List<string>();
                 bool inLevelUpSection = false;
+                const string levelUpHeading = "Character Level-Up Rewards";
 
                 foreach (var text in texts)
                 {
@@ -680,8 +957,9 @@ namespace DuelLinksAccess
                     if (val.StartsWith("\u3042\u3042\u3042")) continue;
                     if (val == "0" && text.gameObject.name == "CardNum") continue;
 
-                    // Detect level-up rewards section boundary
-                    if (val == "Character Level-Up Rewards")
+                    // Level-up rewards list. The heading is written with
+                    // non-breaking spaces.
+                    if (LabelExtractor.NormalizeWhitespace(val) == levelUpHeading)
                         inLevelUpSection = true;
 
                     // Skip level-up milestone entries: "Lvl: N", "Next" marker,
@@ -728,35 +1006,25 @@ namespace DuelLinksAccess
                 }
 
                 // Build and read duel stats from Args if available
-                string argsSummary = ReadResultArgs();
+                string argsSummary = ReadResultArgs(dump: false);
                 if (!string.IsNullOrEmpty(argsSummary))
                     textParts.Insert(0, argsSummary);
-
-                string summary = string.Join(". ", textParts);
-                if (!string.IsNullOrEmpty(summary))
-                {
-                    DebugLogger.Log(LogCategory.Handler, "ScreenBtn",
-                        $"Result screen text: {summary}");
-                }
 
                 // Find the actionable buttons (NEXT, OK, END, WATCH AGAIN, Rate)
                 FindResultButtons(root, texts);
 
-                // Announce the summary text directly, then let user navigate to buttons
-                if (!string.IsNullOrEmpty(summary))
-                {
-                    if (_items.Count > 0)
-                        ScreenReader.Say(summary + ". " +
-                            Loc.Get("screen_buttons", _items.Count));
-                    else
-                        ScreenReader.Say(summary);
-                }
+                string rewards = AddResultRewards(root);
+                if (rewards != null) textParts.Add(rewards);
+
+                int index = focused != null ? _items.FindIndex(it => it.Go == focused) : -1;
+                _focusIndex = Math.Max(0, index);
             }
             catch (Exception ex)
             {
                 DebugLogger.Log(LogCategory.Handler, "ScreenBtn",
                     $"Result screen scan error: {ex.Message}");
             }
+            return textParts;
         }
 
         /// <summary>
@@ -804,7 +1072,7 @@ namespace DuelLinksAccess
         /// Unboxes IL2CPP values to extract result, turn count, LP, and score.
         /// Returns a formatted summary string, or null if not available.
         /// </summary>
-        private string ReadResultArgs()
+        private string ReadResultArgs(bool dump)
         {
             try
             {
@@ -821,7 +1089,7 @@ namespace DuelLinksAccess
                 if (args == null) return null;
 
                 // Dump all keys for diagnostics (debug mode only)
-                if (Main.DebugMode)
+                if (dump)
                     DumpArgsToLog(vc.gameObject.name, args);
 
                 // Unbox scalar values
@@ -833,7 +1101,7 @@ namespace DuelLinksAccess
                 int finisher = UnboxInt(args, "finisher", 0);
 
                 // Try to dump list values for reward data discovery
-                if (Main.DebugMode)
+                if (dump)
                 {
                     DumpArgsList(args, "v32", "card IDs (32-bit)");
                     DumpArgsList(args, "v16", "card IDs (16-bit)");
@@ -1126,6 +1394,19 @@ namespace DuelLinksAccess
                 _pendingPollStableTime += Time.unscaledDeltaTime;
                 if (_pendingPollStableTime < 0.2f) return;
 
+                // First-run download screen: the quiz/credits content swaps in
+                // place under the same VC. Rescan instead of reading the raw
+                // text so quiz answers become navigable buttons.
+                if (_screenRoot.name == "Download")
+                {
+                    DebugLogger.Log(LogCategory.Handler, "ScreenBtn",
+                        "Download screen content changed — rescanning");
+                    _scanned = false;
+                    _scanDelay = 0.1f;
+                    _scanAttempts = 0;
+                    _textMode = false;
+                    return;
+                }
                 // Scenario windows mirror TutorialDuelMessage content — skip
                 // text DialogHandler just announced, or the user hears the
                 // same line twice (unlock scenes, 2026-07-16 report).
@@ -1173,7 +1454,38 @@ namespace DuelLinksAccess
         {
             var parts = new List<string>();
             CollectTextParts(root, parts);
-            return string.Join(". ", parts);
+
+            // Download screen: drop the live file counter ("363/1487") so
+            // every tick isn't treated as new text and re-read.
+            if (root != null && root.name == "Download")
+            {
+                try
+                {
+                    var counter = root.GetComponent<Il2CppYgomGame.Menu.DownloadViewController>()?.countText?.text;
+                    if (!string.IsNullOrEmpty(counter))
+                        parts.RemoveAll(p => p.Trim() == counter.Trim());
+                }
+                catch (Exception ex)
+                {
+                    DebugLogger.Log(LogCategory.Handler, "ScreenBtn", $"Download counter strip failed: {ex.Message}");
+                }
+            }
+
+            return LabelExtractor.JoinSentences(parts);
+        }
+
+        /// <summary>
+        /// Page text for the entry announcement, without the parts the item
+        /// list already reads (KC Report: every report title is both page
+        /// text and a row label, and was read twice as one long block).
+        /// </summary>
+        private string ReadPageTextBesideItems(GameObject root)
+        {
+            var parts = new List<string>();
+            CollectTextParts(root, parts);
+            if (root != null && root.name == "Download") return ReadScreenText(root);
+            parts.RemoveAll(p => _items.Exists(it => it.Label != null && it.Label.Contains(p)));
+            return LabelExtractor.JoinSentences(parts);
         }
 
         /// <summary>
@@ -1197,6 +1509,7 @@ namespace DuelLinksAccess
                     {
                         if (yta == null) continue;
                         if (yta.gameObject == null || !yta.gameObject.activeInHierarchy) continue;
+                        if (IsItemOwnedText(yta.gameObject)) continue;
                         string t = LabelExtractor.StripRichText(yta.text);
                         if (string.IsNullOrWhiteSpace(t) || t.Length < 2) continue;
                         if (t.All(char.IsDigit)) continue;
@@ -1220,6 +1533,7 @@ namespace DuelLinksAccess
                         {
                             if (text == null) continue;
                             if (text.gameObject == null || !text.gameObject.activeInHierarchy) continue;
+                            if (IsItemOwnedText(text.gameObject)) continue;
                             string t = LabelExtractor.StripRichText(text.text);
                             if (string.IsNullOrWhiteSpace(t) || t.Length < 2) continue;
                             if (t.All(char.IsDigit)) continue;
@@ -1230,6 +1544,34 @@ namespace DuelLinksAccess
                 }
                 catch { }
             }
+        }
+
+        /// <summary>
+        /// Text already spoken as part of a list item, so the page reading
+        /// skips it: Htjson button labels (category tabs) and captions sitting
+        /// beside a card (Popularity Ranking's "Rank: 1" × 50 read as one
+        /// long sentence on entry).
+        /// </summary>
+        private static bool IsItemOwnedText(GameObject go)
+        {
+            try
+            {
+                if (go.GetComponentInParent<Il2CppYgomSystem.Htjson.ButtonWidget>() != null) return true;
+                // Caption: a sibling is the card or directly holds it.
+                var parent = go.transform.parent;
+                if (parent == null) return false;
+                for (int i = 0; i < parent.childCount; i++)
+                {
+                    var sib = parent.GetChild(i);
+                    if (sib == go.transform) continue;
+                    if (sib.GetComponent<Il2CppYgomGame.Htjson.CardWidget>() != null) return true;
+                    for (int j = 0; j < sib.childCount; j++)
+                        if (sib.GetChild(j).GetComponent<Il2CppYgomGame.Htjson.CardWidget>() != null)
+                            return true;
+                }
+                return false;
+            }
+            catch { return false; }
         }
 
         /// <summary>
@@ -1325,7 +1667,19 @@ namespace DuelLinksAccess
                         // TutorialArrowPart is a tutorial overlay pushed on top of
                         // the actual content page (e.g. Duel Trials HtjsonPage).
                         // Scan the page underneath instead of the empty arrow.
-                        if (topName == "TutorialArrowPart" || topName == "TutorialArrow")
+                        // DDGuide is the NPC speech bubble (Roland on KC
+                        // Report) pushed over the real page; the page stays
+                        // usable. Its line is read once via _overlayText.
+                        bool guide = topName == "DDGuide";
+                        _overlayText = null;
+                        if (guide)
+                        {
+                            // GetTextAll: the whole line, even mid-typewriter.
+                            var ddg = topVc.TryCast<Il2CppYgomGame.Single.DDGuideViewController>();
+                            string line = LabelExtractor.StripRichText(ddg?.GetTextAll())?.Trim();
+                            _overlayText = string.IsNullOrEmpty(line) ? ReadScreenText(topVc.gameObject) : line;
+                        }
+                        if (topName == "TutorialArrowPart" || topName == "TutorialArrow" || guide)
                         {
                             int count = contentMgr.GetStackCount();
                             if (count >= 2)
@@ -1419,9 +1773,8 @@ namespace DuelLinksAccess
         {
             try
             {
-                var mapObjects = UnityEngine.Object.FindObjectsOfType<
+                var mapObjects = SceneFinder.FindAll<
                     Il2CppYgomGame.Single.MapObjectBase>();
-                if (mapObjects == null) return;
 
                 foreach (var mapObj in mapObjects)
                 {
@@ -1525,6 +1878,25 @@ namespace DuelLinksAccess
             {
                 var seen = new HashSet<int>();
 
+                // The generic Selectable scan already picked up the deck
+                // slots (with the game's ellipsized "Starter De…" text) and
+                // the character icons ("Lvl: 3"). Drop them; the walk below
+                // re-adds every slot with its full name, grouped per owner.
+                _items.RemoveAll(it => it.Go != null
+                    && (it.Go.GetComponentInParent<Il2CppYgomGame.Deck.DeckSelectItem>() != null
+                        || it.Go.GetComponentInParent<Il2CppYgomGame.Deck.DeckListCharaNode>() != null));
+
+                // Keep the header / footer buttons (Copy Deck, Home, Back)
+                // after the decks instead of between the filters and them.
+                int headerAt = _items.FindIndex(it => it.Go != null
+                    && it.Go.GetComponentInParent<Il2CppYgomGame.Menu.HeaderViewController>() != null);
+                var tail = new List<ScreenItem>();
+                if (headerAt >= 0)
+                {
+                    tail.AddRange(_items.GetRange(headerAt, _items.Count - headerAt));
+                    _items.RemoveRange(headerAt, _items.Count - headerAt);
+                }
+
                 var nodes = root.GetComponentsInChildren<
                     Il2CppYgomGame.Deck.DeckListCharaNode>(true);
                 if (nodes != null)
@@ -1536,18 +1908,34 @@ namespace DuelLinksAccess
                         if (nodeGo == null || !nodeGo.activeInHierarchy) continue;
 
                         string chara = null;
+                        bool structure = false;
                         try
                         {
-                            chara = LabelExtractor.ResolveCharaName(node.GetChara());
+                            structure = node.GetChara()
+                                == Il2CppYgomGame.Deck.DeckListCharaNode.STRUCTURE_CHARA_ID;
+                            chara = structure
+                                ? Loc.Get("deck_structure_group")
+                                : LabelExtractor.ResolveCharaName(node.GetChara());
                         }
                         catch { }
 
                         if (!string.IsNullOrWhiteSpace(chara))
                         {
+                            string header = structure ? chara : Loc.Get("deck_chara_group", chara);
+                            string level = null;
+                            try
+                            {
+                                if (node.charaLvl != null && node.charaLvl.activeInHierarchy)
+                                    level = LabelExtractor.StripRichText(node.charaLvlText?.text)?.Trim();
+                            }
+                            catch { }
+                            if (!string.IsNullOrEmpty(level))
+                                header = $"{header}, {level}";
+
                             _items.Add(new ScreenItem
                             {
                                 Go = nodeGo,
-                                Label = Loc.Get("deck_chara_group", chara),
+                                Label = header,
                                 Type = ItemType.Button
                             });
                             DebugLogger.Log(LogCategory.Handler, "ScreenBtn",
@@ -1560,6 +1948,7 @@ namespace DuelLinksAccess
 
                 // Deck items outside any chara node (other deck screens).
                 AddDeckItemsUnder(root, null, seen);
+                _items.AddRange(tail);
             }
             catch (Exception ex)
             {
@@ -1586,17 +1975,7 @@ namespace DuelLinksAccess
                 if (go == null || !go.activeInHierarchy) continue;
                 if (!seen.Add(go.GetInstanceID())) continue;
 
-                string label = "";
-                try
-                {
-                    var nameText = deckItem.deckNameText;
-                    if (nameText != null)
-                        label = LabelExtractor.StripRichText(nameText.text);
-                }
-                catch { }
-
-                if (string.IsNullOrWhiteSpace(label))
-                    label = Loc.Get("deck_slot_empty");
+                string label = BuildDeckSlotLabel(deckItem);
                 if (!string.IsNullOrWhiteSpace(chara))
                     label = Loc.Get("deck_slot_owner", chara, label);
 
@@ -1612,6 +1991,60 @@ namespace DuelLinksAccess
             }
         }
 
+        /// <summary>
+        /// Label for one deck-select slot: the full deck name from its
+        /// DeckInfo (the on-screen text is ellipsized), then state tags —
+        /// Character Deck, in use, can't be used, locked, favorite. The "+"
+        /// slot reads as "New deck".
+        /// </summary>
+        private static string BuildDeckSlotLabel(Il2CppYgomGame.Deck.DeckSelectItem deckItem)
+        {
+            var mode = deckItem.Mode;
+            var info = deckItem.Info;
+            bool empty = info == null || info.IsEmpty();
+
+            if (Main.DebugMode)
+                DebugLogger.Log(LogCategory.Handler, "ScreenBtn",
+                    $"[DeckSlot] go={deckItem.gameObject.name} mode={mode} cid={deckItem.CharaID} " +
+                    $"info={(info != null)} name='{info?.Name}' empty={empty} " +
+                    $"chara={(info != null && info.IsCharacterDeck())} valid={info?.IsValid} " +
+                    $"set={info?.IsSet} locked={info?.IsLocked} " +
+                    $"text='{deckItem.deckNameText?.text}'");
+
+            if (mode == Il2CppYgomGame.Deck.DeckSelectItem.MODE.Purchase)
+                return Loc.Get("deck_slot_new");
+
+            string name = info?.Name;
+            if (string.IsNullOrWhiteSpace(name) || LabelExtractor.ContainsJapanese(name))
+                name = LabelExtractor.StripRichText(deckItem.deckNameText?.text);
+            if (string.IsNullOrWhiteSpace(name) || LabelExtractor.ContainsJapanese(name))
+                name = Loc.Get("deck_slot_empty");
+
+            var parts = new List<string> { name.Trim() };
+            if (mode == Il2CppYgomGame.Deck.DeckSelectItem.MODE.Structure)
+            {
+                // Structure decks read locked + invalid until bought; tapping
+                // one offers the shop.
+                if (info != null && info.IsLocked) parts.Add(Loc.Get("deck_tag_not_owned"));
+            }
+            // IsEmpty() is true for every deck here (cards are not loaded on
+            // deck select), so it cannot gate the tags.
+            else if (info != null)
+            {
+                if (info.IsCharacterDeck()) parts.Add(Loc.Get("deck_tag_chara_deck"));
+                if (info.IsSet) parts.Add(Loc.Get("deck_tag_in_use"));
+                bool invalid = !info.IsValid
+                    || (deckItem.invalidIcon != null && deckItem.invalidIcon.gameObject.activeInHierarchy)
+                    || (deckItem.invalidIconNew != null && deckItem.invalidIconNew.gameObject.activeInHierarchy);
+                if (invalid) parts.Add(Loc.Get("deck_tag_invalid"));
+                if (info.IsLocked) parts.Add(Loc.Get("deck_tag_locked"));
+                bool favorite = (deckItem.favoriteIcon != null && deckItem.favoriteIcon.activeInHierarchy)
+                    || (deckItem.favoriteIconNew != null && deckItem.favoriteIconNew.activeInHierarchy);
+                if (favorite) parts.Add(Loc.Get("deck_tag_favorite"));
+            }
+            return string.Join(", ", parts);
+        }
+
         private void FindButtons(GameObject root)
         {
             try
@@ -1621,30 +2054,55 @@ namespace DuelLinksAccess
                 if (selectables == null) return;
 
                 var processed = new HashSet<GameObject>();
+                // One entry per Htjson ItemWidget row: its text area and its
+                // icon frame are both buttons and would read identically.
+                var itemWidgets = new HashSet<int>();
                 foreach (var item in _items)
+                {
                     processed.Add(item.Go);
+                    var owner = ItemWidgetRegistry.FindOwningWidget(item.Go);
+                    if (owner != null) itemWidgets.Add(owner.GetInstanceID());
+                }
 
                 foreach (var selectable in selectables)
                 {
                     if (selectable == null) continue;
-                    if (!selectable.interactable) continue;
 
                     var go = selectable.gameObject;
                     if (go == null || !go.activeInHierarchy) continue;
                     if (processed.Contains(go)) continue;
 
+                    // The game disables the current Htjson category tab
+                    // (shop Must-buy / Special ...). Keep it, marked selected,
+                    // so the tab bar reads complete.
+                    bool selectedTab = !selectable.interactable && IsSelectedHtjsonTab(go);
+                    if (!selectable.interactable && !selectedTab) continue;
+
                     // Skip slider sub-elements (already found as Sliders)
-                    if (selectable is Slider) continue;
+                    if (go.GetComponent<Slider>() != null) continue;
                     if (IsChildOfSlider(go, root)) continue;
 
-                    // Skip common layout/background elements
+                    // Scrollbars only mirror the list position
+                    if (go.GetComponent<Scrollbar>() != null) continue;
+
+                    // Htjson hides an inactive category panel by moving it
+                    // off-screen with an InvisibleElement, not by disabling it
+                    // (shop: the previous tab's packs stay "active").
+                    if (IsUnderInvisibleElement(go)) continue;
+
+                    // Skip common layout/background elements — except Htjson
+                    // panels drawn as buttons (shop pack entries)
                     string goName = go.name.ToLower();
-                    if (IsLayoutElement(goName)) continue;
+                    if (IsLayoutElement(goName) && !IsHtjsonButtonPanel(go)) continue;
 
                     // Skip Htjson noise elements (decorative icons, promo banners)
                     if (IsJunkHtjsonElement(go.name)) continue;
 
+                    var itemWidget = ItemWidgetRegistry.FindOwningWidget(go);
+                    if (itemWidget != null && !itemWidgets.Add(itemWidget.GetInstanceID())) continue;
+
                     string label = LabelExtractor.GetLabel(go);
+                    if (selectedTab) label = Loc.Get("screen_tab_selected", label);
 
                     // Annotate tab buttons so users can distinguish tabs from content
                     try
@@ -1673,6 +2131,82 @@ namespace DuelLinksAccess
             {
                 MelonLogger.Msg($"[ScreenBtn] FindButtons error: {ex.Message}");
             }
+        }
+
+        private static bool NextSiblingIsAccordion(Transform t)
+        {
+            var parent = t?.parent;
+            if (parent == null) return false;
+            int next = t.GetSiblingIndex() + 1;
+            return next < parent.childCount
+                && parent.GetChild(next).GetComponent<Il2CppYgomSystem.UI.AccordionLayoutElement>() != null;
+        }
+
+        /// <summary>
+        /// True for the disabled entry of an Htjson tab bar: a ButtonWidget
+        /// "btn" with an HtjsonParam whose parent holds other such buttons.
+        /// The game disables exactly the selected tab.
+        /// </summary>
+        private static bool IsSelectedHtjsonTab(GameObject go)
+        {
+            try
+            {
+                if (go.name != "btn") return false;
+                if (go.GetComponent<Il2CppYgomSystem.Htjson.ButtonWidget>() == null) return false;
+                if (go.GetComponent<Il2CppYgomSystem.Htjson.HtjsonParam>() == null) return false;
+
+                var parent = go.transform.parent;
+                if (parent == null) return false;
+
+                // Accordion headers (Scene Album groups) also sit side by side
+                // as btns; a disabled one is a locked group, not a tab.
+                if (NextSiblingIsAccordion(go.transform)) return false;
+
+                int tabs = 0;
+                for (int i = 0; i < parent.childCount; i++)
+                {
+                    var c = parent.GetChild(i);
+                    if (c.name == "btn" && c.gameObject.activeInHierarchy
+                        && c.GetComponent<Il2CppYgomSystem.Htjson.ButtonWidget>() != null)
+                        tabs++;
+                }
+                return tabs >= 3;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// True when an enabled Htjson InvisibleElement sits on the object or
+        /// an ancestor: the game parked that subtree off-screen.
+        /// </summary>
+        private static bool IsUnderInvisibleElement(GameObject go)
+        {
+            try
+            {
+                var inv = go.GetComponentInParent<Il2CppYgomSystem.Htjson.InvisibleElement>();
+                return inv != null && inv.enabled;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// Htjson "vl"/"hl" panels that are real buttons (a YgomButton on an
+        /// HtjsonNode drawn with a GUI_T_ComButton sprite — shop pack
+        /// entries — or a GUI_T_MenuBtnInfoWindow one — KC Report rows).
+        /// Plain layout containers use window sprites instead.
+        /// </summary>
+        private static bool IsHtjsonButtonPanel(GameObject go)
+        {
+            try
+            {
+                if (go.GetComponent<Il2CppYgomSystem.Htjson.HtjsonNode>() == null) return false;
+                if (go.GetComponent<Il2CppYgomSystem.UI.YgomButton>() == null) return false;
+                string sprite = go.GetComponent<Image>()?.sprite?.name;
+                // GUI_T_MenuBtnInfoWindow: KC Report rows.
+                return sprite != null && (sprite.StartsWith("GUI_T_ComButton")
+                    || sprite.StartsWith("GUI_T_MenuBtnInfoWindow"));
+            }
+            catch { return false; }
         }
 
         private static bool IsLayoutElement(string goName)
@@ -1776,11 +2310,23 @@ namespace DuelLinksAccess
             else if (InputManager.TryConsumeKeyDown(KeyCode.Return)
                 || InputManager.TryConsumeKeyDown(KeyCode.KeypadEnter))
             {
+                // START on the download screen is pressed through its own
+                // wiring (not a generic click) — see TryPressDownloadStart.
+                if (_focusIndex >= 0 && _focusIndex < _items.Count
+                    && _items[_focusIndex].Go != null
+                    && _items[_focusIndex].Go == GetDownloadStartButton()
+                    && TryPressDownloadStart())
+                    return;
                 ActivateCurrentItem();
             }
             else if (InputManager.TryConsumeKeyDown(KeyCode.Tab))
             {
                 AnnounceCurrentItem();
+            }
+            else if (InputManager.TryConsumeKeyDown(KeyCode.V))
+            {
+                // Card details for a card item (side-pane reward / pack lists)
+                AnnounceCardDetails();
             }
             else if (InputManager.TryConsumeKeyDown(KeyCode.T))
             {
@@ -1815,8 +2361,13 @@ namespace DuelLinksAccess
                 _scanAttempts = 0;
                 ScreenReader.Say(Loc.Get("screen_rescan"));
             }
-            else if (InputManager.TryConsumeKeyDown(KeyCode.Escape)
-                || InputManager.TryConsumeKeyDown(KeyCode.Backspace))
+            else if (InputManager.TryConsumeKeyDown(KeyCode.Escape))
+            {
+                // PvP Arena reads Escape itself; backing out too would skip a level
+                if (!TryLeaveEscapeToPvp())
+                    GoBack();
+            }
+            else if (InputManager.TryConsumeKeyDown(KeyCode.Backspace))
             {
                 GoBack();
             }
@@ -1832,6 +2383,9 @@ namespace DuelLinksAccess
                 || InputManager.TryConsumeKeyDown(KeyCode.KeypadEnter)
                 || InputManager.TryConsumeKeyDown(KeyCode.Space))
             {
+                // Download finished: Enter presses START instead of advancing
+                // the demo. Leaves the scenario advance path untouched otherwise.
+                if (TryPressDownloadStart()) return;
                 AdvanceScreen();
             }
             else if (InputManager.TryConsumeKeyDown(KeyCode.Tab))
@@ -1857,6 +2411,46 @@ namespace DuelLinksAccess
         private static readonly HashSet<string> _weakLabels =
             new HashSet<string> { "Today", "card", "Button" };
 
+        // Debug: cells whose subtree has already been dumped this session.
+        private static readonly HashSet<int> _weakLabelDumped = new();
+
+        /// <summary>
+        /// Debug only: logs the item's own subtree (active state, texts, image
+        /// sprites, Htjson nodes; capped at 40 lines) when its label never
+        /// resolved, so the real content source can be found.
+        /// </summary>
+        private static void DumpWeakLabelTree(GameObject root)
+        {
+            try
+            {
+                MelonLogger.Msg($"[WeakLabel] Dump for {root.name} (parent {root.transform.parent?.name})");
+                var top = root.transform;
+                int lines = 0;
+                foreach (var tr in top.GetComponentsInChildren<Transform>(true))
+                {
+                    if (++lines > 40) { MelonLogger.Msg("[WeakLabel] ... (truncated)"); break; }
+                    var go = tr.gameObject;
+                    var sb = new System.Text.StringBuilder();
+                    int depth = 0;
+                    for (var x = tr; x != null && x != top; x = x.parent) depth++;
+                    sb.Append(new string(' ', depth * 2)).Append(go.name);
+                    if (!go.activeInHierarchy) sb.Append(" [inactive]");
+                    var txt = go.GetComponent<Text>();
+                    if (txt != null) sb.Append($" text=\"{txt.text}\"");
+                    var img = go.GetComponent<Image>();
+                    if (img != null && img.sprite != null) sb.Append($" sprite={img.sprite.name}");
+                    var raw = go.GetComponent<RawImage>();
+                    if (raw != null && raw.texture != null) sb.Append($" tex={raw.texture.name}");
+                    var node = go.GetComponent<Il2CppYgomSystem.Htjson.HtjsonNode>();
+                    if (node != null) sb.Append(" [HtjsonNode]");
+                    MelonLogger.Msg("[WeakLabel] " + sb);
+                }
+            }
+            catch (Exception ex)
+            {
+                MelonLogger.Msg($"[WeakLabel] dump error: {ex.Message}");
+            }
+        }
         /// <summary>
         /// True when a label is a placeholder rather than resolved content —
         /// a known weak token, or nothing more than the cleaned GameObject name.
@@ -1870,17 +2464,52 @@ namespace DuelLinksAccess
             return false;
         }
 
+        /// <summary>
+        /// True when the scanned root is a live HtjsonPage but the content
+        /// stack's top is a different HtjsonPage.
+        /// </summary>
+        private bool IsOtherHtjsonPageOnTop()
+        {
+            if (ReferenceEquals(_screenRoot, null) || !LabelExtractor.IsAlive(_screenRoot)
+                || _screenRoot.name != "HtjsonPage") return false;
+            var top = GetTopVc("content")?.gameObject;
+            return top != null && top.name == "HtjsonPage" && top != _screenRoot;
+        }
+
+        /// <summary>
+        /// Rescans the same screen after its rows were rebuilt underneath
+        /// the cached item list (the root itself survived).
+        /// </summary>
+        private void ForceRowRescan()
+        {
+            _items.Clear();
+            _focusIndex = 0;
+            _scanned = false;
+            _scanDelay = 0.3f;
+            _scanAttempts = 0;
+        }
+
         private void AnnounceCurrentItem(bool queued = false)
         {
             if (_focusIndex < 0 || _focusIndex >= _items.Count) return;
 
             var item = _items[_focusIndex];
 
-            // Guard: button may have been destroyed since scan
+            // Guard: button may have been destroyed since scan. Drop it and
+            // read the next live item; when nothing live is left the page
+            // rebuilt itself, so scan again rather than going silent.
             if (!LabelExtractor.IsAlive(item.Go))
             {
                 _items.RemoveAt(_focusIndex);
                 if (_focusIndex >= _items.Count) _focusIndex = Math.Max(0, _items.Count - 1);
+                if (_items.Exists(i => LabelExtractor.IsAlive(i.Go)))
+                    AnnounceCurrentItem(queued);
+                else
+                {
+                    DebugLogger.Log(LogCategory.Handler, "ScreenBtn",
+                        "All cached items destroyed — rescanning");
+                    ForceRowRescan();
+                }
                 return;
             }
 
@@ -1903,7 +2532,9 @@ namespace DuelLinksAccess
                 }
                 catch { }
             }
-
+            if (Main.DebugMode && IsWeakLabel(item.Label, item.Go) && item.Go != null
+                && _weakLabelDumped.Add(item.Go.GetInstanceID()))
+                DumpWeakLabelTree(item.Go);
             int pos = _focusIndex + 1;
             int total = _items.Count;
 
@@ -2066,6 +2697,10 @@ namespace DuelLinksAccess
                 return;
             }
 
+            // Side-pane cards and Selectable-less tabs (ScreenButtonHandler.Gate.cs)
+            if (TryActivateSidePaneItem(item))
+                return;
+
             // Header Back button: use GoBack() directly (SendBack on content VC).
             // The BackButton has no onClick listener and TryCallVcMethod only checks
             // the content VC, not the header VC where BackButton lives.
@@ -2073,6 +2708,22 @@ namespace DuelLinksAccess
             {
                 GoBack();
                 return;
+            }
+
+            // Deck panel (pre-duel screen): opens Deck Select
+            try
+            {
+                var deckPanel = item.Go.GetComponentInParent<Il2CppYgomGame.Menu.HomeDeckPanel>();
+                if (deckPanel != null)
+                {
+                    deckPanel.OnDeck();
+                    ScreenReader.Say(item.Label);
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                MelonLogger.Msg($"[ScreenBtn] Deck panel error: {ex.Message}");
             }
 
             // Deck items: call OnClicked() directly (DeckSelectItem is not a Selectable)
@@ -2117,13 +2768,8 @@ namespace DuelLinksAccess
 
             try
             {
-                // On result screens, schedule a rescan after pressing NEXT/OK
-                // to pick up page 2 content (assessment, score, rewards)
-                if (_screenRoot != null
-                    && (_screenRoot.name == "ResultBasePage" || _screenRoot.name == "ReplayResult"))
-                {
-                    _resultRescanTimer = 2f;
-                }
+                // PvP Arena: banners and sub-menu buttons swap the menu in place
+                SchedulePvpRescan(item.Go);
 
                 // Detect tab button activation — schedule content rescan
                 try
@@ -2144,8 +2790,11 @@ namespace DuelLinksAccess
                 // Rim Color, …) are Htjson btn widgets, not YgomTabButtons, so
                 // they miss the detection above. Activating one swaps the option
                 // list in place with no VC change — schedule a rescan so the new
-                // options are announced without a manual Space.
-                if (_isChroniclePage && _tabRescanDelay < 0f && item.Go.name == "btn")
+                // options are announced without a manual Space. The shop lineup's
+                // category tabs (Must-buy, BOXes, Decks, Items, Special) are the
+                // same kind of Htjson btn and swap the pack list the same way.
+                if ((_isChroniclePage || IsAsyncLineupScreen())
+                    && _tabRescanDelay < 0f && item.Go.name == "btn")
                 {
                     try
                     {
@@ -2153,12 +2802,32 @@ namespace DuelLinksAccess
                         if (bw != null)
                         {
                             DebugLogger.Log(LogCategory.Handler, "ScreenBtn",
-                                "Chronicle category tab activated, scheduling content rescan");
+                                "Htjson category tab activated, scheduling content rescan");
                             _tabRescanDelay = 0.8f;
                         }
                     }
                     catch { }
                 }
+
+                // Htjson accordion header (Scene Album groups, the Filter
+                // panel): an AccordionLayoutElement right after the button (or
+                // after its row), or inside it, opens / closes in place.
+                // Rescan so its rows appear, keeping focus on the header.
+                try
+                {
+                    var tr = item.Go.transform;
+                    bool accordion = NextSiblingIsAccordion(tr) || NextSiblingIsAccordion(tr.parent);
+                    for (int c = 0; !accordion && c < tr.childCount; c++)
+                        accordion = tr.GetChild(c).GetComponent<Il2CppYgomSystem.UI.AccordionLayoutElement>() != null;
+                    if (accordion)
+                    {
+                        DebugLogger.Log(LogCategory.Handler, "ScreenBtn",
+                            "Accordion header activated, scheduling rescan");
+                        _tabRescanDelay = 0.6f;
+                        _refocusGo = item.Go;
+                    }
+                }
+                catch { }
 
                 DebugLogger.Log(LogCategory.Handler, "ScreenBtn",
                     $"Activating: {item.Label} ({item.Go.name})");
@@ -2485,6 +3154,133 @@ namespace DuelLinksAccess
             return null;
         }
 
+        #region First-run download
+
+        // Cached reference to the first-run download screen (null when absent).
+        private Il2CppYgomGame.Menu.DownloadViewController _downloadVc;
+        private float _downloadPollTimer;
+        private bool _downloadStartAnnounced;
+
+        private static readonly string[] DownloadSearchManagers =
+            { "content", "sub", "subcontent", "base", "root", "overlay" };
+
+        /// <summary>
+        /// Finds the first-run DownloadViewController on any manager stack.
+        /// It sits beneath the ScenarioPlayerPart demo that plays while the
+        /// game data downloads.
+        /// </summary>
+        private static Il2CppYgomGame.Menu.DownloadViewController FindDownloadVc()
+        {
+            try
+            {
+                var named = Il2CppYgomSystem.UI.ViewControllerManager.namedManager;
+                if (named == null) return null;
+                foreach (var name in DownloadSearchManagers)
+                {
+                    Il2CppYgomSystem.UI.ViewControllerManager mgr;
+                    if (!named.TryGetValue(name, out mgr) || mgr == null) continue;
+                    int count = mgr.GetStackCount();
+                    for (int i = 0; i < count; i++)
+                    {
+                        var vc = mgr.GetStackViewController(i)
+                            ?.TryCast<Il2CppYgomGame.Menu.DownloadViewController>();
+                        if (vc != null) return vc;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log(LogCategory.Handler, "ScreenBtn", $"FindDownloadVc error: {ex.Message}");
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Returns the START button when the download has finished and the
+        /// button is showing, otherwise null.
+        /// </summary>
+        private GameObject GetDownloadStartButton()
+        {
+            if (_downloadVc == null || !LabelExtractor.IsAlive(_downloadVc.gameObject))
+                _downloadVc = FindDownloadVc();
+            if (_downloadVc == null) return null;
+            try
+            {
+                if (!_downloadVc.finishDownload) return null;
+                var btn = _downloadVc.skipButton;
+                if (btn == null || !btn.activeInHierarchy) return null;
+                return btn;
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log(LogCategory.Handler, "ScreenBtn", $"Download state read error: {ex.Message}");
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Twice a second while a text-mode screen or the Download screen is up, announces once when
+        /// the first-run download completes and START becomes available.
+        /// </summary>
+        private void PollFirstDownload()
+        {
+            if (_downloadStartAnnounced) return;
+            _downloadPollTimer -= Time.unscaledDeltaTime;
+            if (_downloadPollTimer > 0f) return;
+            _downloadPollTimer = 0.5f;
+
+            var btn = GetDownloadStartButton();
+            if (btn == null) return;
+
+            _downloadStartAnnounced = true;
+            string label = LabelExtractor.GetLabel(btn);
+            if (string.IsNullOrEmpty(label)) label = btn.name;
+            MelonLogger.Msg($"[ScreenBtn] First download complete, start button \"{label}\" ({btn.name}) success={_downloadVc.successDownload}");
+            ScreenReader.Say(Loc.Get("screen_download_complete", label));
+
+            // Button mode (the redownload quiz): put START first in the list
+            // and focus it, so Enter presses it.
+            if (!_textMode && _scanned)
+            {
+                _items.RemoveAll(i => i.Go == btn);
+                _items.Insert(0, new ScreenItem { Go = btn, Label = label, Type = ItemType.Button });
+                _focusIndex = 0;
+            }
+        }
+
+        /// <summary>
+        /// Presses the download screen's START button through its own click
+        /// wiring. Returns false (leaving Enter to the scenario) when the
+        /// download is not finished.
+        /// </summary>
+        private bool TryPressDownloadStart()
+        {
+            var btn = GetDownloadStartButton();
+            if (btn == null) return false;
+            try
+            {
+                var uiButton = btn.GetComponent<Button>();
+                if (uiButton != null && uiButton.interactable)
+                {
+                    MelonLogger.Msg("[ScreenBtn] Download START: Button.onClick.Invoke()");
+                    uiButton.onClick.Invoke();
+                }
+                else
+                {
+                    MelonLogger.Msg($"[ScreenBtn] Download START: no usable Button (found={uiButton != null}), calling OnSkip()");
+                    _downloadVc.OnSkip();
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                MelonLogger.Msg($"[ScreenBtn] Download START failed: {ex.Message}");
+                ScreenReader.Say(Loc.Get("dialog_click_error"));
+                return true;
+            }
+        }
+
+        #endregion
         /// <summary>
         /// Advances a text-mode screen by simulating a pointer click on the root.
         /// This triggers OnPointerClick on scenario/dialogue screens.
@@ -2616,9 +3412,7 @@ namespace DuelLinksAccess
                             UnityEngine.EventSystems.ExecuteEvents.pointerClickHandler);
                     }
 
-                    // Schedule a rescan so the next page (e.g. ResultBasePage
-                    // page 2 with assessment/score/rewards) gets picked up.
-                    _resultRescanTimer = 2f;
+                    // PollResultPage picks up the next result page
                     return;
                 }
 
@@ -2753,6 +3547,50 @@ namespace DuelLinksAccess
             MelonLogger.Msg(
                 "[ScreenBtn] Scenario did not advance on synthetic click — " +
                 $"hardware click sent={sent}");
+
+            // Still nothing on screen after the real click: the script waits
+            // for something a tap does not provide. Say so instead of leaving
+            // the user with a silent "cutscene", and log the step it is at.
+            if (!string.IsNullOrEmpty(nowText)) yield break;
+            yield return new WaitForSeconds(2f);
+            try
+            {
+                root = GetActiveScreenRoot();
+                if (root == null || !root.name.Contains("Scenario")
+                    || !string.IsNullOrEmpty(ReadScenarioMessageText(root)))
+                    yield break;
+            }
+            catch { yield break; }
+            string step = DescribeScenarioStep(root);
+            MelonLogger.Msg($"[ScreenBtn] Scenario without text: {step}");
+            // Silent scenes move through their script by themselves; only a
+            // step that did not change since the last press is stuck.
+            if (step == _lastSilentScenarioStep)
+                ScreenReader.SayQueued(Loc.Get("scenario_no_reaction"));
+            _lastSilentScenarioStep = step;
+        }
+
+        /// <summary>Where the scenario script currently is, for the log.</summary>
+        private static string DescribeScenarioStep(GameObject root)
+        {
+            try
+            {
+                var vc = root.GetComponentInChildren<
+                    Il2CppYgomGame.Scenario.ScenarioPlayViewController>(true);
+                var script = vc?.sc;
+                if (script == null) return $"no script, step={vc?.step}";
+
+                var behavior = script.GetActiveScenarioBehavior();
+                string parameters = "";
+                var list = behavior?.GetParamList();
+                for (int i = 0; list != null && i < list.Count; i++)
+                    parameters += (i > 0 ? ", " : "") + (list[i]?.ToString() ?? "null");
+                return $"script={script.work?.scenarioName}, player step={vc.step}, "
+                    + $"command {script.activeIndex} of {script.list?.Count}, "
+                    + $"{behavior?.GetIl2CppType()?.Name ?? "none"} step={behavior?.step} "
+                    + $"({parameters})";
+            }
+            catch (Exception ex) { return $"unknown: {ex.Message}"; }
         }
 
         /// <summary>
@@ -2779,6 +3617,9 @@ namespace DuelLinksAccess
             {
                 var namedManager = Il2CppYgomSystem.UI.ViewControllerManager.namedManager;
                 if (namedManager == null) return;
+
+                // PvP Arena sub-menu (Duel Room, ...): close just the sub-menu
+                if (TryPvpSubmenuBack()) return;
 
                 // Capture content VC name before attempting back navigation
                 // so we can detect if OnBackButton actually navigated.

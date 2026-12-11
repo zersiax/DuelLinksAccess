@@ -13,7 +13,7 @@ namespace DuelLinksAccess
     /// Up/Down to cycle through items, Left/Right to adjust sliders,
     /// Enter to click buttons, Tab to re-read current item, Space to re-scan.
     /// </summary>
-    public class DialogHandler
+    public partial class DialogHandler
     {
         #region Fields
 
@@ -84,11 +84,28 @@ namespace DuelLinksAccess
         // even though VC instanceId doesn't change
         private float _tabRescanDelay = -1f;
 
+        // Slider refresh: moving a slider can enable a button that was disabled
+        // at scan time (e.g. the Age Verification OK button), so re-check the
+        // dialog's buttons shortly after each slider change.
+        private float _sliderRefreshDelay = -1f;
+
+        // Controls whose label carries state (character list selection,
+        // CLOSE -> CONFIRM, settings switches): relabel in place shortly
+        // after the press and read the focused item.
+        private float _relabelDelay = -1f;
+
+        // Relabel without reading the focused item (after a text entry the
+        // confirmation of the typed text must not be cut off).
+        private bool _relabelSilent;
+
+        // Typing into a game text field (search box, name, ATK range).
+        private readonly TextEntry _textEntry = new();
+
         #endregion
 
         #region Types
 
-        private enum ItemType { Button, Slider, Header, Other }
+        private enum ItemType { Button, Slider, Header, Text, Other }
 
         private class DialogItem
         {
@@ -96,6 +113,8 @@ namespace DuelLinksAccess
             public string Label;
             public ItemType Type;
             public Slider SliderComponent; // non-null for sliders
+            // Tab without a Selectable (YgomTabButton), null if none
+            public Il2CppYgomSystem.UI.YgomTabButton Tab;
         }
 
         #endregion
@@ -121,8 +140,10 @@ namespace DuelLinksAccess
                     _items.Clear();
                     _postActivationRescanDelay = -1f;
                     _tabRescanDelay = -1f;
+                    _sliderRefreshDelay = -1f;
                     _passthrough = false;
                     _activeManager = "dialog";
+                    _textEntry.End();
                 }
                 return;
             }
@@ -147,7 +168,9 @@ namespace DuelLinksAccess
                 _scanAttempts = 0;
                 _postActivationRescanDelay = -1f;
                 _tabRescanDelay = -1f;
+                _sliderRefreshDelay = -1f;
                 _passthrough = false;
+                _textEntry.End();
                 GameStateTracker.SkipTutorialArrowPart = false;
                 // TutorialArrowPart is an overlay — scan fast and don't
                 // announce "Dialog" (it will be dismissed to expose the
@@ -194,6 +217,26 @@ namespace DuelLinksAccess
                     _scanned = false;
                     _scanDelay = 0.1f;
                     _scanAttempts = 0;
+                }
+            }
+
+            if (_relabelDelay >= 0f)
+            {
+                _relabelDelay -= Time.deltaTime;
+                if (_relabelDelay <= 0f)
+                {
+                    _relabelDelay = -1f;
+                    RefreshLabelsInPlace();
+                }
+            }
+
+            if (_sliderRefreshDelay >= 0f)
+            {
+                _sliderRefreshDelay -= Time.deltaTime;
+                if (_sliderRefreshDelay <= 0f)
+                {
+                    _sliderRefreshDelay = -1f;
+                    AddNewlyEnabledButtons();
                 }
             }
 
@@ -308,6 +351,17 @@ namespace DuelLinksAccess
                 // Find section headers (e.g. "Character Unlock Missions", "Stage Missions")
                 // and insert them in DOM order among the button items
                 FindCategoryHeaders(dialogRoot);
+                AddArticleLines(dialogRoot);
+                AddHtjsonTableRows(dialogRoot);
+
+                // Switch toggles whose only graphic is a "Background" image,
+                // and YgomTabButton tabs (no Selectable): the graphic scan
+                // above misses both (DialogHandler.Controls.cs)
+                AddSwitchToggles(dialogRoot);
+                AddItemWidgets(dialogRoot);
+                AddTabButtons(dialogRoot);
+                RefineSettingsDialog(dialogRoot);
+                RefineSectionedDialog(dialogRoot);
 
                 // Character list / filter dialog: replace the bare "LV: 23"
                 // cell labels with character names resolved from the VC's data
@@ -357,12 +411,14 @@ namespace DuelLinksAccess
                         FindSliders(dialogRoot);
                         FindButtons(dialogRoot);
                         FindCategoryHeaders(dialogRoot);
+                        AddArticleLines(dialogRoot);
                     }
                 }
 
                 // Collapse duplicate Htjson list rows (missions, reward lists)
                 // and give their Info buttons row context before reporting.
                 TidyHtjsonListItems();
+                DisambiguateDuplicateLabels();
 
                 MelonLogger.Msg($"[Dialog] Found {_items.Count} interactive items");
 
@@ -537,7 +593,24 @@ namespace DuelLinksAccess
         /// </summary>
         private string ReadDialogText(GameObject root)
         {
+            // Settings: every text belongs to a control row and is read with
+            // that control; only the title is dialog text.
+            if (root != null && root.name == "SettingsDialog")
+                return SettingsDialogTitle(root);
+            // Sectioned dialogs: every text is a heading or part of a control.
+            if (IsSectionedDialog(root))
+                return DialogTitleText(root);
+
             var parts = new List<string>();
+
+            // Tables are read row by row as items; the title names whose
+            // results they are (KC Cup Points: the player).
+            var tables = root != null ? FindHtjsonTables(root) : new List<HtjsonTable>();
+            if (tables.Count > 0)
+            {
+                string title = HtjsonDialogTitle(root);
+                if (title != null) parts.Add(title);
+            }
 
             // Try YgomTextAccessor first (game's text system)
             try
@@ -549,6 +622,10 @@ namespace DuelLinksAccess
                     {
                         if (text == null) continue;
                         if (text.gameObject != null && !text.gameObject.activeInHierarchy) continue;
+                        if (IsInPullDownEntry(text.transform)) continue;
+                        if (tables.Count > 0 && IsInTable(text.transform, tables)) continue;
+                        // Objectives are read with their mission row's reward item.
+                        if (LabelExtractor.IsMissionRowText(text.transform)) continue;
                         string t = LabelExtractor.StripRichText(text.text);
                         if (string.IsNullOrWhiteSpace(t) || t.Length < 2) continue;
                         if (t.All(char.IsDigit)) continue;
@@ -574,6 +651,7 @@ namespace DuelLinksAccess
                         {
                             if (text == null) continue;
                             if (text.gameObject != null && !text.gameObject.activeInHierarchy) continue;
+                            if (IsInPullDownEntry(text.transform)) continue;
                             string t = LabelExtractor.StripRichText(text.text);
                             if (string.IsNullOrWhiteSpace(t) || t.Length < 2) continue;
                             if (t.All(char.IsDigit)) continue;
@@ -588,7 +666,18 @@ namespace DuelLinksAccess
                 }
             }
 
-            return string.Join(". ", parts);
+            return LabelExtractor.JoinSentences(parts);
+        }
+
+        /// <summary>
+        /// True below a PullDown entry: its text is read as the entry's label,
+        /// so it is not repeated as dialog text.
+        /// </summary>
+        private static bool IsInPullDownEntry(Transform t)
+        {
+            for (; t != null; t = t.parent)
+                if (t.name.Contains("PullDownEntry")) return true;
+            return false;
         }
 
         /// <summary>
@@ -617,9 +706,19 @@ namespace DuelLinksAccess
                     var go = text.gameObject;
                     if (processed.Contains(go)) continue;
 
-                    // Category header pattern: GO named "text" inside "div" parent
+                    // Category header pattern: GO named "text" inside a "div"
+                    // parent, or inside a section title bar (vl with the
+                    // MenuUseInfoBase2 sprite: "Recommended Replays").
+                    // Tag chips (GUI_Customaize_SelectTitle* divs: "GR
+                    // Festival Duels", "★52") are row details, not headers.
                     if (go.name != "text") continue;
-                    if (go.transform.parent == null || go.transform.parent.name != "div") continue;
+                    var parentTr = go.transform.parent;
+                    if (parentTr == null) continue;
+                    string parentSprite = null;
+                    try { parentSprite = parentTr.GetComponent<Image>()?.sprite?.name; } catch { }
+                    bool titleBar = parentTr.name == "vl" && parentSprite == "GUI_T_MenuUseInfoBase2";
+                    if (parentTr.name != "div" && !titleBar) continue;
+                    if (parentSprite != null && parentSprite.StartsWith("GUI_Customaize_SelectTitle")) continue;
 
                     string headerText = LabelExtractor.StripRichText(text.text);
                     if (string.IsNullOrEmpty(headerText) || headerText.Length < 3) continue;
@@ -729,9 +828,15 @@ namespace DuelLinksAccess
                     if (go == null || !go.activeInHierarchy) continue;
                     if (processed.Contains(go)) continue;
 
-                    // Skip non-interactive elements (backgrounds, layouts, masks)
+                    // Skip non-interactive elements (backgrounds, layouts, masks).
+                    // Layout names only when the GO has no interactable
+                    // Selectable: Duel Column article rows are "vl" buttons.
                     string goName = go.name.ToLower();
-                    if (goName == "vl" || goName == "hl" || goName == "background"
+                    var ownSelectable = go.GetComponent<Selectable>();
+                    bool clickable = ownSelectable != null && ownSelectable.interactable
+                        && !HasClickableDescendant(go);
+                    if (((goName == "vl" || goName == "hl") && !clickable)
+                        || goName == "background"
                         || goName == "mask" || goName == "fillbg" || goName == "fill"
                         || goName == "fillmask" || goName == "handle"
                         || goName == "handleslidearea" || goName == "fillarea"
@@ -765,9 +870,18 @@ namespace DuelLinksAccess
                         selectable?.interactable == true,
                         nameLooksInteractive,
                         selectedTab);
-                    if (isButton) label = LabelExtractor.GetLabel(go);
-
                     if (!isButton) continue;
+
+                    // PullDown: the dimmed background is a close-on-tap button
+                    // (Cancel / Escape do the same), and some lists carry a
+                    // blank template row. Neither is an option.
+                    if (go.name == "PullDown" && go.GetComponent<Il2CppYgomGame.Menu.PullDownViewController>() != null)
+                        continue;
+                    // Scrollbars only mirror the list position
+                    if (go.GetComponent<Scrollbar>() != null) continue;
+                    if (LabelExtractor.IsBlankPullDownEntry(go)) continue;
+
+                    label = LabelExtractor.GetLabel(go);
                     if (string.IsNullOrEmpty(label)) label = go.name;
 
                     processed.Add(go);
@@ -805,6 +919,22 @@ namespace DuelLinksAccess
         }
 
         /// <summary>
+        /// True when an active, interactable Selectable sits below the GO. A
+        /// clickable layout container (vl / hl) counts as a row of its own
+        /// only when nothing inside it is clickable — otherwise its inner
+        /// buttons already represent it.
+        /// </summary>
+        private static bool HasClickableDescendant(GameObject go)
+        {
+            foreach (var s in go.GetComponentsInChildren<Selectable>(false))
+            {
+                if (s == null || s.gameObject == go) continue;
+                if (s.interactable) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
         /// Htjson list rows (missions, reward lists) render each entry as three
         /// overlapping interactive elements: a TextArea (the readable,
         /// actionable row — activating it already invokes the sibling
@@ -834,7 +964,7 @@ namespace DuelLinksAccess
                 var rowLabelByTextArea = new Dictionary<Transform, string>();
                 foreach (var item in _items)
                 {
-                    if (item.Go == null || item.Type == ItemType.Header) continue;
+                    if (item.Go == null || IsReadOnly(item)) continue;
                     if (item.Go.name != "TextArea") continue;
                     var t = item.Go.transform;
                     var p = t.parent;
@@ -846,7 +976,7 @@ namespace DuelLinksAccess
                 int before = _items.Count;
                 _items.RemoveAll(it =>
                 {
-                    if (it.Go == null || it.Type == ItemType.Header) return false;
+                    if (it.Go == null || IsReadOnly(it)) return false;
                     if (it.Go.name != "ButtonSet") return false;
                     var p = it.Go.transform.parent;
                     return p != null && textAreaParents.Contains(p);
@@ -860,7 +990,7 @@ namespace DuelLinksAccess
                 int relabeled = 0;
                 foreach (var it in _items)
                 {
-                    if (it.Go == null || it.Type == ItemType.Header) continue;
+                    if (it.Go == null || IsReadOnly(it)) continue;
                     if (it.Go.name != "InfoButton") continue;
 
                     // Walk up to the ancestor TextArea that owns this Info icon.
@@ -886,6 +1016,170 @@ namespace DuelLinksAccess
             {
                 MelonLogger.Msg($"[Dialog] TidyHtjsonListItems error: {ex.Message}");
             }
+        }
+
+        /// <summary>Headings and article lines: read, never activated.</summary>
+        private static bool IsReadOnly(DialogItem item)
+            => item.Type == ItemType.Header || item.Type == ItemType.Text;
+
+        /// <summary>
+        /// Duel Column articles (Htjson dialogs drawn as chat balloons,
+        /// GUI_T_Balloon* sprites): the conversation and the notes are plain
+        /// text, so the button scan only finds the few balloons that open an
+        /// extra-info popup. Add every remaining text line as a read-only
+        /// item in reading order, and give the clickable balloons their full
+        /// line plus "more info". Other dialogs are left alone.
+        /// </summary>
+        private void AddArticleLines(GameObject root)
+        {
+            try
+            {
+                bool article = false;
+                foreach (var img in root.GetComponentsInChildren<Image>(false))
+                    if (img.sprite != null && img.sprite.name.StartsWith("GUI_T_Balloon")) { article = true; break; }
+                if (!article) return;
+
+                // Clickable balloons: full line instead of the first line.
+                foreach (var it in _items)
+                {
+                    if (it.Go == null || IsReadOnly(it)) continue;
+                    bool infoBalloon = false;
+                    foreach (var img in it.Go.GetComponentsInChildren<Image>(false))
+                        if (img.sprite != null && img.sprite.name.StartsWith("GUI_T_Balloon") && img.sprite.name.EndsWith("_Info")) { infoBalloon = true; break; }
+                    if (!infoBalloon) continue;
+                    string full = JoinTexts(it.Go);
+                    if (!string.IsNullOrEmpty(full)) it.Label = Loc.Get("dialog_row_info", full);
+                }
+
+                var allTransforms = root.GetComponentsInChildren<Transform>(true);
+                var domIndex = new Dictionary<GameObject, int>();
+                for (int i = 0; i < allTransforms.Length; i++)
+                    if (allTransforms[i] != null) domIndex[allTransforms[i].gameObject] = i;
+
+                var owners = new List<Transform>();
+                foreach (var it in _items)
+                    if (it.Go != null) owners.Add(it.Go.transform);
+
+                int added = 0;
+                foreach (var t in root.GetComponentsInChildren<Text>(false))
+                {
+                    if (t == null || t.gameObject.name != "text") continue;
+                    string line = CleanLine(t.text);
+                    if (string.IsNullOrEmpty(line)) continue;
+                    if (System.Text.RegularExpressions.Regex.IsMatch(line, @"^\d+\s*/\s*\d+$")) continue; // pager counter
+                    bool owned = false;
+                    foreach (var o in owners)
+                        if (t.transform == o || t.transform.IsChildOf(o)) { owned = true; break; }
+                    if (owned) continue;
+
+                    var item = new DialogItem { Go = t.gameObject, Label = line, Type = ItemType.Text };
+                    int idx = domIndex.TryGetValue(t.gameObject, out var d) ? d : int.MaxValue;
+                    int insertAt = _items.Count;
+                    for (int i = 0; i < _items.Count; i++)
+                    {
+                        if (_items[i].Go != null && domIndex.TryGetValue(_items[i].Go, out var di) && di > idx)
+                        {
+                            insertAt = i;
+                            break;
+                        }
+                    }
+                    _items.Insert(insertAt, item);
+                    owners.Add(t.transform);
+                    added++;
+                }
+                if (added > 0) MelonLogger.Msg($"[Dialog] Added {added} article text line(s)");
+            }
+            catch (Exception ex)
+            {
+                MelonLogger.Msg($"[Dialog] AddArticleLines error: {ex.Message}");
+            }
+        }
+
+        private static string CleanLine(string raw)
+        {
+            string s = LabelExtractor.StripRichText(raw);
+            if (string.IsNullOrEmpty(s)) return null;
+            s = System.Text.RegularExpressions.Regex.Replace(s, @"\s+", " ").Trim();
+            return s.Length > 0 ? s : null;
+        }
+
+        private static string JoinTexts(GameObject go)
+        {
+            var parts = new List<string>();
+            foreach (var t in go.GetComponentsInChildren<Text>(false))
+            {
+                string line = CleanLine(t.text);
+                if (line != null) parts.Add(line);
+            }
+            return parts.Count > 0 ? string.Join(" ", parts) : null;
+        }
+
+        /// <summary>
+        /// Rows that share an action label (Items dialog: "Go to Shop" under
+        /// both Bonus Duelist and Master Gate Key) are indistinguishable when
+        /// read one by one. Prefix each such button with its row's context:
+        /// the short texts of the lowest ancestor level at which the rows'
+        /// texts differ.
+        /// </summary>
+        private void DisambiguateDuplicateLabels()
+        {
+            try
+            {
+                var groups = new Dictionary<string, List<DialogItem>>();
+                foreach (var it in _items)
+                {
+                    if (it.Go == null || IsReadOnly(it) || string.IsNullOrEmpty(it.Label)) continue;
+                    if (!groups.TryGetValue(it.Label, out var list))
+                        groups[it.Label] = list = new List<DialogItem>();
+                    list.Add(it);
+                }
+                foreach (var kv in groups)
+                {
+                    if (kv.Value.Count < 2) continue;
+                    // Climb from the button until the rows' texts differ:
+                    // Items dialog rows differ by title one level up, Replays
+                    // rows only by the player names a level further.
+                    for (int depth = 1; depth <= 4; depth++)
+                    {
+                        var contexts = new List<string>();
+                        foreach (var it in kv.Value) contexts.Add(RowContext(it.Go, depth));
+                        if (contexts.Contains(null) || new HashSet<string>(contexts).Count < contexts.Count)
+                            continue;
+                        for (int i = 0; i < kv.Value.Count; i++)
+                            kv.Value[i].Label = Loc.Get("dialog_row_action", contexts[i], kv.Key);
+                        MelonLogger.Msg($"[Dialog] Gave {kv.Value.Count} \"{kv.Key}\" buttons row context (depth {depth})");
+                        break;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                MelonLogger.Msg($"[Dialog] DisambiguateDuplicateLabels error: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// Short texts (40 chars or less) under the button's ancestor at
+        /// the given depth, outside the button itself, joined in order.
+        /// </summary>
+        private static string RowContext(GameObject button, int depth)
+        {
+            var cur = button.transform;
+            for (int d = 0; d < depth && cur != null; d++) cur = cur.parent;
+            if (cur == null) return null;
+            var parts = new List<string>();
+            foreach (var t in cur.GetComponentsInChildren<Text>(false))
+            {
+                if (t.transform.IsChildOf(button.transform)) continue;
+                string s = LabelExtractor.StripRichText(t.text)?.Trim();
+                if (string.IsNullOrEmpty(s) || s.Length > 40 || parts.Contains(s)) continue;
+                parts.Add(System.Text.RegularExpressions.Regex.Replace(s, @"\s+", " "));
+            }
+            // More than a handful of texts is no longer a row but a whole
+            // page section (event info: the first of two "How to unlock"
+            // buttons got every text of the page). No context then.
+            if (parts.Count > 5) return null;
+            return parts.Count > 0 ? string.Join(", ", parts) : null;
         }
 
         /// <summary>
@@ -974,6 +1268,10 @@ namespace DuelLinksAccess
 
                         _items[itemIdx].Label = string.IsNullOrWhiteSpace(lv)
                             ? name : $"{name}, {lv.Trim()}";
+                        // The highlight frame is added under the picked cell
+                        var cursor = go.transform.Find("HomeCharaSelectCursor(Clone)");
+                        if (cursor != null && cursor.gameObject.activeInHierarchy)
+                            _items[itemIdx].Label += ", " + Loc.Get("label_selected");
                         DebugLogger.Log(LogCategory.Handler, "Dialog",
                             $"CharaFilter cell {flat - 1}: cid={cid} -> " +
                             $"\"{_items[itemIdx].Label}\"");
@@ -997,6 +1295,46 @@ namespace DuelLinksAccess
             {
                 MelonLogger.Msg($"[Dialog] ApplyCharaFilterLabels error: {ex.Message}");
             }
+        }
+
+        /// <summary>True for a cell of the character list grid.</summary>
+        private static bool IsCharaFilterCell(GameObject go)
+        {
+            try { return go != null && go.GetComponentInParent<Il2CppYgomGame.Menu.CharaFilterRow>() != null; }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// After a press on a stateful control: the character list relabels
+        /// its cells (selection mark) and other buttons (CLOSE becomes
+        /// CONFIRM); the Settings dialog rebuilds its row labels (switch and
+        /// mute state). Then reads the focused item.
+        /// </summary>
+        private void RefreshLabelsInPlace()
+        {
+            bool silent = _relabelSilent;
+            _relabelSilent = false;
+            var root = GetTopVcRoot(_activeManager);
+            if (root == null) return;
+            if (root.name == "SettingsDialog")
+            {
+                RefineSettingsDialog(root, reorder: false);
+                if (!silent) AnnounceCurrentItem();
+                return;
+            }
+            foreach (var it in _items)
+            {
+                if (it.Type != ItemType.Button || !LabelExtractor.IsAlive(it.Go) || IsCharaFilterCell(it.Go))
+                    continue;
+                string label = LabelExtractor.GetLabel(it.Go);
+                if (!string.IsNullOrEmpty(label)) it.Label = label;
+            }
+            ApplyCharaFilterLabels(root);
+            RefineSectionedDialog(root, insertHeadings: false);
+            if (!silent) AnnounceCurrentItem();
+            // A press can enable a button (foil order: CONFIRM once all four
+            // are placed).
+            if (IsRefinedDialog(root)) AddNewlyEnabledButtons();
         }
 
         /// <summary>Resolves a character id to a display name via CharaUtil.</summary>
@@ -1669,6 +2007,18 @@ namespace DuelLinksAccess
 
         private void ProcessInput()
         {
+            // Typing into a text field owns every key until Enter / Escape.
+            if (_textEntry.IsActive)
+            {
+                if (_textEntry.Update() == TextEntryResult.Committed)
+                {
+                    // Buttons follow the new text (search: CLOSE -> APPLY).
+                    _relabelSilent = true;
+                    _relabelDelay = 0.3f;
+                }
+                return;
+            }
+
             // Text mode: no buttons, just text — Enter/Space to dismiss
             if (_textMode)
             {
@@ -1730,7 +2080,7 @@ namespace DuelLinksAccess
             {
                 // Headers are non-interactive — skip to next item
                 if (_focusIndex >= 0 && _focusIndex < _items.Count
-                    && _items[_focusIndex].Type == ItemType.Header)
+                    && IsReadOnly(_items[_focusIndex]))
                 {
                     _focusIndex++;
                     if (_focusIndex >= _items.Count) _focusIndex = 0;
@@ -1785,14 +2135,20 @@ namespace DuelLinksAccess
             string msg;
             if (item.Type == ItemType.Header)
             {
-                msg = $"{item.Label} heading, {pos} of {total}";
+                msg = Loc.Get("dialog_heading_item", pos, total, item.Label);
             }
             else if (item.Type == ItemType.Slider && item.SliderComponent != null)
             {
                 int val = Mathf.RoundToInt(item.SliderComponent.value);
                 int min = Mathf.RoundToInt(item.SliderComponent.minValue);
                 int max = Mathf.RoundToInt(item.SliderComponent.maxValue);
-                msg = Loc.Get("dialog_slider_item", pos, total, val, min, max);
+                // The label is the slider's caption ("BGM"), or the generic
+                // "Slider: n" fallback when the dialog has none
+                bool captioned = !string.IsNullOrEmpty(item.Label)
+                    && !item.Label.StartsWith(Loc.Get("screen_slider", ""));
+                msg = captioned
+                    ? Loc.Get("dialog_slider_item", pos, total, val, min, max, item.Label)
+                    : Loc.Get("dialog_slider_item_plain", pos, total, val, min, max);
             }
             else
             {
@@ -1824,6 +2180,41 @@ namespace DuelLinksAccess
 
             int val = Mathf.RoundToInt(newValue);
             ScreenReader.Say(val.ToString());
+            _sliderRefreshDelay = SliderRefreshSeconds;
+        }
+
+        private const float SliderRefreshSeconds = 0.3f;
+
+        /// <summary>
+        /// Adds buttons that became interactable after the dialog was scanned
+        /// (FindButtons skips disabled ones), keeping focus and the existing
+        /// items as they are, and announces each new one.
+        /// </summary>
+        private void AddNewlyEnabledButtons()
+        {
+            if (_dialogRoot == null || !LabelExtractor.IsAlive(_dialogRoot)) return;
+
+            var known = new HashSet<GameObject>();
+            foreach (var it in _items)
+                if (it.Go != null) known.Add(it.Go);
+
+            int before = _items.Count;
+            FindButtons(_dialogRoot);
+
+            var added = new List<string>();
+            for (int i = _items.Count - 1; i >= before; i--)
+            {
+                if (_items[i].Go == null || known.Contains(_items[i].Go))
+                    _items.RemoveAt(i);
+                else
+                    added.Insert(0, _items[i].Label);
+            }
+
+            foreach (var label in added)
+            {
+                MelonLogger.Msg($"[Dialog] Slider refresh: button now available: {label}");
+                ScreenReader.SayQueued(Loc.Get("dialog_button_enabled", label));
+            }
         }
 
         private void ActivateCurrentItem()
@@ -1837,6 +2228,22 @@ namespace DuelLinksAccess
                 ScreenReader.Say(Loc.Get("dialog_click_error"));
                 _items.RemoveAt(_focusIndex);
                 if (_focusIndex >= _items.Count) _focusIndex = Math.Max(0, _items.Count - 1);
+                return;
+            }
+
+            // Selectable-less tab (YgomTabButton): select it, rescan content
+            if (item.Tab != null)
+            {
+                ActivateTabItem(item);
+                return;
+            }
+
+            // Text field: type into it with the mod (TextEntry), never focus
+            // the game's field.
+            var field = TextEntry.FindField(item.Go);
+            if (field != null)
+            {
+                _textEntry.Begin(field, item.Label);
                 return;
             }
 
@@ -1996,7 +2403,11 @@ namespace DuelLinksAccess
                         UnityEngine.EventSystems.ExecuteEvents.pointerClickHandler);
                 }
 
-                ScreenReader.Say(item.Label);
+                if (IsCharaFilterCell(item.Go) || IsSettingsDialogItem(item.Go)
+                    || (itemSelectable?.GetComponent<Toggle>() != null && IsRefinedDialog(GetTopVcRoot(_activeManager))))
+                    _relabelDelay = 0.3f; // announces the new state
+                else
+                    ScreenReader.Say(item.Label);
 
                 // Schedule a post-activation rescan to detect stacked dialogs
                 // (e.g. clicking "Privacy Notice" opens a new dialog on top)

@@ -15,6 +15,9 @@ public sealed class ScreenClassificationPolicyTests
     [InlineData("ShopCardDetail", false, GameScreen.CardDetail)]
     [InlineData("DeckCardDetail", false, GameScreen.CardDetail)]
     [InlineData("ShopLineup", false, GameScreen.Shop)]
+    [InlineData("DeckEdit_PC", false, GameScreen.Deck)]
+    [InlineData("DeckMenu", true, GameScreen.Dialog)]
+    [InlineData("DeckCopy", true, GameScreen.Dialog)]
     [InlineData(null, false, GameScreen.Other)]
     public void Classify_UsesSpecificNamesBeforeBroadCategories(
         string name, bool fromDialogManager, GameScreen expected)

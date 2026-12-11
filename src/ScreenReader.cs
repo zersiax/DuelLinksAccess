@@ -46,6 +46,7 @@ namespace DuelLinksAccess
         private static bool _available = false;
         private static bool _initialized = false;
         private static string _lastAnnouncement = "";
+        private static long _lastInterruptAt;
 
         #endregion
 
@@ -101,6 +102,7 @@ namespace DuelLinksAccess
             if (string.IsNullOrEmpty(text)) return;
 
             _lastAnnouncement = text;
+            if (interrupt) _lastInterruptAt = Environment.TickCount64;
             DebugLogger.LogScreenReader(text);
 
             if (!_available) return;
@@ -163,6 +165,13 @@ namespace DuelLinksAccess
         /// The last text that was announced. Used by Ctrl+R to repeat.
         /// </summary>
         public static string LastAnnouncement => _lastAnnouncement;
+
+        /// <summary>
+        /// Environment.TickCount64 of the last interrupting announcement,
+        /// which is nearly always the answer to a key press. Queued cues use
+        /// it to notice that the player has already moved on.
+        /// </summary>
+        public static long LastInterruptAt => _lastInterruptAt;
 
         #endregion
     }

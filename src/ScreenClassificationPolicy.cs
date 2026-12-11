@@ -29,6 +29,11 @@ namespace DuelLinksAccess
             GameScreen screen = ClassifyName(name);
             if (screen == GameScreen.Other && fromDialogManager)
                 return GameScreen.Dialog;
+            // Deck-editor dialogs (DeckMenu, DeckCopy, AutoDeck, ...) sit on
+            // the dialog stack over the editor: they are dialogs, not the
+            // Deck screen (the deck MENU was silent, 2026-12-09).
+            if (screen == GameScreen.Deck && fromDialogManager)
+                return GameScreen.Dialog;
             if (screen == GameScreen.Dialog
                 && name == "TutorialArrowPart" && !fromDialogManager)
             {

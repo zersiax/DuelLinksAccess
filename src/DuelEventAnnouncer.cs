@@ -8,16 +8,16 @@ namespace DuelLinksAccess
     /// Processes duel events from DuelClient.RunEffect and generates announcements.
     /// Translates Engine.ViewType events into human-readable screen reader output.
     /// </summary>
-    public static class DuelEventAnnouncer
+    public static partial class DuelEventAnnouncer
     {
         #region Fields
 
         /// <summary>
-        /// Fired when an event should be announced and logged. The bool is
-        /// true when the message must queue behind current speech instead of
-        /// interrupting it (e.g. LP changes right after an attack).
+        /// Fired when an event should be spoken and logged. Listeners must
+        /// queue it behind current speech: duel events arrive in bursts, and
+        /// interrupting loses all but the last one.
         /// </summary>
-        public static event Action<string, bool> OnAnnouncement;
+        public static event Action<string> OnAnnouncement;
 
         /// <summary>Whether a duel is currently in progress. Backed by DuelState.</summary>
         public static bool InDuel => DuelState.InDuel;
@@ -42,10 +42,6 @@ namespace DuelLinksAccess
         private static bool _pendingPhaseAnnouncement;
         private static float _pendingPhaseDeadline = -1f;
         private const float PhaseDebounceSeconds = 0.30f;
-
-        // Deferred dialog text — rapid-fire RunDialog events (multiple per
-        // phase transition) replace each other so only the last one speaks
-        private static string _pendingDialogText;
 
         private readonly record struct PendingPositionChange(
             int Player, int Locate, int UniqueId, float Deadline);
@@ -111,40 +107,22 @@ namespace DuelLinksAccess
         /// </summary>
         public static void Update()
         {
+            float now = UnityEngine.Time.unscaledTime;
+
             // Phase announcements are debounced: wait until the deadline has
-            // passed with no further PhaseChange events before speaking, so
-            // the rapid Draw → Standby → Main burst at turn start collapses
-            // to a single "Main Phase" announcement instead of being chopped
-            // up by Tolk's interrupt behavior.
-            if (_pendingPhaseAnnouncement
-                && UnityEngine.Time.unscaledTime >= _pendingPhaseDeadline)
+            // passed with no further PhaseChange events, so the rapid Draw →
+            // Standby → Main burst at turn start collapses to "Main Phase".
+            if (_pendingPhaseAnnouncement && now >= _pendingPhaseDeadline)
             {
                 _pendingPhaseAnnouncement = false;
                 _pendingPhaseDeadline = -1f;
                 AnnouncePhaseChange();
             }
 
-            if (_pendingDialogText != null)
-            {
-                // Drop the deferred dialog if a card-selection picker has
-                // become active in the meantime — the picker prompt is the
-                // relevant cue. Engine fires RunDialog "You succeeded in
-                // Special Summoning a monster. Check the field?" with p3=2
-                // BEFORE opening the material EmotionalList; without this
-                // suppression the user hears a misleading completion message
-                // before the actual material picker reads its options.
-                if (IsEmotionalListActive())
-                {
-                    _pendingDialogText = null;
-                }
-                else
-                {
-                    Announce(_pendingDialogText);
-                    _pendingDialogText = null;
-                }
-            }
-
+            UpdateCardEvents(now);
             ResolvePendingPositionChanges();
+            UpdatePrompts(now);
+            UpdateTurnCues(now);
         }
 
         /// <summary>
@@ -172,6 +150,8 @@ namespace DuelLinksAccess
                     _turnAnnouncements.Reset();
                     _lastAnnouncedPhase = -1;
                     DuelPositionTracker.Reset();
+                    ResetCardEvents();
+                    ResetCues();
                     DumpPlayerSeats();
                     Announce(Loc.Get("duel_started"));
                     break;
@@ -179,6 +159,8 @@ namespace DuelLinksAccess
                 case Il2CppYgomGame.Duel.Engine.ViewType.DuelEnd:
                     Announce(Loc.Get("duel_ended"));
                     DuelPositionTracker.Reset();
+                    ResetCardEvents();
+                    ResetCues();
                     break;
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.TurnChange:
@@ -209,47 +191,42 @@ namespace DuelLinksAccess
                 case Il2CppYgomGame.Duel.Engine.ViewType.WaitInput:
                     // Resumed duels never fire DuelStart; DuelState catches
                     // that and sets InDuel itself.
-                    // Suppress "Your move" when the engine is in mid-selection
-                    // (LockOn = spell target, Selection = tribute/material pick).
-                    // The next EmotionalList prompt or selection cue gets the
-                    // user's attention more accurately than a generic turn cue.
-                    // Without this, after picking the first XYZ material the
-                    // game emits WaitInput(p1=8=Selection) and the user hears
-                    // "Your move", thinks the summon completed, navigates away,
-                    // and accidentally cancels the in-flight summon.
-                    if (!IsMidSelectionInput())
-                        Announce(Loc.Get("duel_your_move"));
+                    HandleWaitInput((Il2CppYgomGame.Duel.Engine.MenuActType)param1);
                     break;
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.CpuThinking:
-                    Announce(Loc.Get("duel_opponent_thinking"));
+                    HandleThinking(started: param2 == 0);
                     break;
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.CutinDraw:
-                    AnnounceDraw(param1);
+                    if (param1 == 0 || param1 == 1)
+                        _drawCutinDeadline[param1] =
+                            UnityEngine.Time.unscaledTime + DrawNameTimeout;
+                    break;
+
+                case Il2CppYgomGame.Duel.Engine.ViewType.CardMove:
+                    HandleCardMove(param1, param2, param3);
                     break;
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.RunSummon:
-                    DuelPositionTracker.SetAttack(TryResolveUniqueId(param2, param3));
-                    AnnounceCardEvent("duel_summoned", param1, param2, param3);
+                    HandleSummon(param1, param2);
+                    break;
+
+                case Il2CppYgomGame.Duel.Engine.ViewType.RunFusion:
+                    // Names the method of the RunSpSummon that follows
+                    _nextSummonKind = DuelEventDecoder.SummonKind(param3);
                     break;
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.RunSpSummon:
-                    DuelPositionTracker.SetAttack(TryResolveUniqueId(param2, param3));
-                    AnnounceCardEvent("duel_sp_summoned", param1, param2, param3);
+                    HandleSpecialSummon(param1, param2);
                     break;
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.CutinActivate:
-                    AnnounceCardEvent("duel_activated", param1, param2, param3);
+                    HandleActivate(param1, param2);
                     break;
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.CardSet:
-                    // Set monster (face-down DEF) or set spell/trap. Position
-                    // tracking only matters for monsters; setting an invalid uid
-                    // for a spell is harmless because no field reader will look
-                    // at a spell's ATK/DEF anyway.
-                    DuelPositionTracker.SetDefense(TryResolveUniqueId(param2, param3));
-                    Announce(Loc.Get("duel_card_set"));
+                    HandleCardSet(param1, param2);
                     break;
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.CutinTurn:
@@ -263,7 +240,7 @@ namespace DuelLinksAccess
                 case Il2CppYgomGame.Duel.Engine.ViewType.CutinReverse:
                     // Flip-summon (face-down DEF -> face-up ATK) animation.
                     DuelPositionTracker.SetAttack(TryResolveUniqueId(param2, param3));
-                    AnnounceCardEvent("duel_summoned", param1, param2, param3);
+                    AnnounceCardEvent("duel_flip_summoned", param1, param2, param3);
                     break;
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.CutinFlip:
@@ -277,12 +254,23 @@ namespace DuelLinksAccess
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.CardBreak:
                 case Il2CppYgomGame.Duel.Engine.ViewType.CardExplosion:
-                    DuelPositionTracker.Forget(TryResolveUniqueId(param2, param3));
-                    AnnounceCardEvent("duel_destroyed", param1, param2, param3);
+                    HandleDestroyed(param1, param2, param3);
+                    break;
+
+                case Il2CppYgomGame.Duel.Engine.ViewType.CardLockon:
+                    HandleTargeted(param1, param2);
                     break;
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.BattleAttack:
-                    Announce(Loc.Get("duel_attack"));
+                    HandleAttack(param1, param3);
+                    break;
+
+                case Il2CppYgomGame.Duel.Engine.ViewType.RunCoin:
+                    HandleCoin(param1, param3);
+                    break;
+
+                case Il2CppYgomGame.Duel.Engine.ViewType.RunDice:
+                    HandleDice(param1, param3);
                     break;
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.RunCommand:
@@ -293,19 +281,7 @@ namespace DuelLinksAccess
                     break;
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.RunDialog:
-                    // p3 != 0: actionable dialog (chain window "Activate a card
-                    // or effect?", effect-activated info) — defer + announce.
-                    // p3 == 0: historically assumed to be the informational
-                    // "Check the field?" chain-inspection prompt and suppressed
-                    // to avoid noise. But some p3=0 dialogs are meaningful
-                    // effect-selection prompts — e.g. a card offering a choice
-                    // of which effect to activate (Stratos search vs destroy,
-                    // 2026-07-21 log dropped p1=1/p1=4 p3=0 dialogs). Expose
-                    // those; still suppress the pure field-check boilerplate.
-                    if (param3 != 0)
-                        DeferDialogText("duel_dialog");
-                    else
-                        HandleInfoDialog();
+                    HandlePrompt((Il2CppYgomGame.Duel.Engine.DialogType)param1, param3);
                     break;
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.RunList:
@@ -313,15 +289,15 @@ namespace DuelLinksAccess
                     break;
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.ChainSet:
-                    Announce(Loc.Get("duel_chain_link", param3));
+                    HandleChainSet(param3);
                     break;
 
-                case Il2CppYgomGame.Duel.Engine.ViewType.RunFusion:
-                    Announce(Loc.Get("duel_fusion"));
+                case Il2CppYgomGame.Duel.Engine.ViewType.ChainRun:
+                    HandleChainRun(param3);
                     break;
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.CardFlipTurn:
-                    AnnounceCardEvent("duel_flipped", param1, param2, param3);
+                    HandleFlipTurn(param1, param2);
                     break;
             }
         }
@@ -366,8 +342,9 @@ namespace DuelLinksAccess
             _lastAnnouncedPhase = -1;
             _pendingPhaseAnnouncement = false;
             _pendingPhaseDeadline = -1f;
-            _pendingDialogText = null;
             _pendingPositionChanges.Clear();
+            ResetCardEvents();
+            ResetCues();
             DuelPositionTracker.Reset();
             DuelState.Reset();
         }
@@ -376,7 +353,7 @@ namespace DuelLinksAccess
 
         #region Private Methods
 
-        private static void Announce(string message, bool queued = false)
+        private static void Announce(string message)
         {
             if (string.IsNullOrEmpty(message)) return;
 
@@ -386,50 +363,9 @@ namespace DuelLinksAccess
 
             _lastMessage = message;
             _lastMessageTime = time;
+            _thinkingAnnounced = false;
 
-            OnAnnouncement?.Invoke(message, queued);
-        }
-
-        /// <summary>
-        /// True when the engine is mid-selection — waiting for the user to
-        /// pick a target / material / tribute. The "Your move" cue is wrong
-        /// in these states because the user is not choosing what to do next,
-        /// they're answering an in-flight prompt that will fire its own cue
-        /// (EmotionalList opening or selection-mode field tap).
-        /// </summary>
-        private static bool IsMidSelectionInput()
-        {
-            try
-            {
-                var client = Il2CppYgomGame.Duel.DuelClient.instance;
-                var worker = client?.worker2d;
-                if (worker == null) return false;
-                var t = worker.curInputType;
-                return t == Il2CppYgomGame.Duel.Engine.MenuActType.Selection
-                    || t == Il2CppYgomGame.Duel.Engine.MenuActType.LockOn;
-            }
-            catch { return false; }
-        }
-
-        /// <summary>
-        /// True when the game's card-selection picker (EmotionalList) is
-        /// currently active and waiting for input. Used to drop deferred
-        /// dialog announcements that would precede a picker prompt and
-        /// confuse the user (e.g. "You succeeded in Special Summoning a
-        /// monster. Check the field?" right before the material picker).
-        /// </summary>
-        private static bool IsEmotionalListActive()
-        {
-            try
-            {
-                var emo = Il2CppYgomGame.Duel.EmotionalList.Instance;
-                if (emo == null) return false;
-                var go = emo.gameObject;
-                if (go == null || !go.activeInHierarchy) return false;
-                if (emo.isClosing) return false;
-                return emo.selectMaxNum > 0;
-            }
-            catch { return false; }
+            OnAnnouncement?.Invoke(message);
         }
 
         private static void AnnounceTurnChange()
@@ -467,6 +403,11 @@ namespace DuelLinksAccess
                 // Skip announcing Null/unknown phases (cutscenes, automated sequences)
                 if (phase == Il2CppYgomGame.Duel.Engine.Phase.Null) return;
 
+                bool wasRequested = phaseVal == _requestedPhase
+                    && UnityEngine.Time.unscaledTime < _requestedPhaseExpiry;
+                _requestedPhase = -1;
+                if (wasRequested) return;
+
                 Announce(GetPhaseName(phase));
             }
             catch (Exception ex)
@@ -489,28 +430,17 @@ namespace DuelLinksAccess
                 int absDamage = Math.Abs(damageAmount);
                 int newLP = DuelState.GetLP(player);
 
-                // Queued: LP changes land right next to attack cutins and
-                // character speech — interrupting loses whichever came
-                // first, and being interrupted loses the LP value.
                 if (damageAmount < 0)
-                    Announce(Loc.Get("duel_lp_damage", who, absDamage, newLP), queued: true);
+                    Announce(Loc.Get("duel_lp_damage", who, absDamage, newLP));
                 else if (damageAmount > 0)
-                    Announce(Loc.Get("duel_lp_recover", who, absDamage, newLP), queued: true);
+                    Announce(Loc.Get("duel_lp_recover", who, absDamage, newLP));
                 else
-                    Announce(Loc.Get("duel_lp_update", who, newLP), queued: true);
+                    Announce(Loc.Get("duel_lp_update", who, newLP));
             }
             catch (Exception ex)
             {
                 DebugLogger.Log(LogCategory.Game, "DuelLP", $"Error: {ex.Message}");
             }
-        }
-
-        private static void AnnounceDraw(int player)
-        {
-            if (DuelState.IsMine(player))
-                Announce(Loc.Get("duel_drew_card"));
-            else
-                Announce(Loc.Get("duel_opponent_drew"));
         }
 
         /// <summary>
@@ -777,73 +707,8 @@ namespace DuelLinksAccess
         }
 
         /// <summary>
-        /// Composes dialog text and defers it to next frame. Rapid-fire RunDialog
-        /// events (2-3 per phase transition) replace each other so only the last
-        /// one in a burst is actually spoken.
-        /// </summary>
-        private static void DeferDialogText(string fallbackKey)
-        {
-            try
-            {
-                string text = ComposeDialogText();
-                if (!string.IsNullOrEmpty(text))
-                {
-                    _pendingDialogText = text;
-                    return;
-                }
-            }
-            catch (Exception ex)
-            {
-                DebugLogger.Log(LogCategory.Game, "DuelDialog",
-                    $"ComposeDialogText error: {ex.Message}");
-            }
-            _pendingDialogText = Loc.Get(fallbackKey);
-        }
-
-        /// <summary>
-        /// Handles a RunDialog with p3=0. Previously suppressed wholesale as
-        /// the "Check the field?" prompt, which also silently dropped
-        /// effect-selection prompts ("which effect should this card use?").
-        /// Composes the text, logs it always-on so the next log reveals what
-        /// these dialogs actually say, and announces anything that isn't the
-        /// pure field-check boilerplate.
-        /// </summary>
-        private static void HandleInfoDialog()
-        {
-            string text = null;
-            try { text = ComposeDialogText(); }
-            catch (Exception ex)
-            {
-                DebugLogger.Log(LogCategory.Game, "DuelDialog",
-                    $"HandleInfoDialog compose error: {ex.Message}");
-            }
-            if (string.IsNullOrEmpty(text)) return;
-
-            MelonLoader.MelonLogger.Msg($"[DuelDialog] p3=0 dialog: {text}");
-
-            if (IsFieldCheckBoilerplate(text)) return;
-
-            // Defer like the p3!=0 path so a rapid burst only speaks the last.
-            _pendingDialogText = text;
-        }
-
-        /// <summary>
-        /// True for the informational chain-inspection prompt ("There is no
-        /// card that can be activated by a chain. Check the field?") — pure
-        /// noise the player doesn't need. Anything else (an effect choice, a
-        /// card prompt) is worth announcing.
-        /// </summary>
-        private static bool IsFieldCheckBoilerplate(string text)
-        {
-            return text.IndexOf("Check the field",
-                       StringComparison.OrdinalIgnoreCase) >= 0
-                || text.IndexOf("can be activated by a chain",
-                       StringComparison.OrdinalIgnoreCase) >= 0;
-        }
-
-        /// <summary>
         /// Composes and announces duel dialog/selection text from the Engine's
-        /// DialogMix API immediately. Falls back to the given Loc key.
+        /// DialogMix API. Falls back to the given Loc key.
         /// </summary>
         private static void AnnounceDialogText(string fallbackKey)
         {

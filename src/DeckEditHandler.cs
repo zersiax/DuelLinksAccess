@@ -41,6 +41,20 @@ namespace DuelLinksAccess
         private bool _initialScanDone;
         private int _initialScanAttempts;
 
+        // The editor the user left for one of its dialogs, and how many
+        // cards the collection showed then (a filter / search changes it).
+        private DeckEdit2ViewController _resumeVc;
+        private int _collectionCountAtExit;
+
+        // F: the card list's filter and sort options
+        private readonly FilterSortMenu _filterMenu = new();
+
+        // Last frame this handler ran (a gap means a dialog was on top).
+        private float _lastUpdateAt = -1f;
+
+        // Collection sort/filter line when last announced or resumed.
+        private string _lastStatus;
+
         #endregion
 
         #region Properties
@@ -82,7 +96,10 @@ namespace DuelLinksAccess
             string goName = vc.gameObject?.name ?? "";
             if (!_wasActive || goName != _lastVcGoName)
             {
-                Activate(vc, goName);
+                if (!_wasActive && IsSameVc(vc, _resumeVc))
+                    Resume(vc, goName);
+                else
+                    Activate(vc, goName);
             }
 
             // Wait for delayed initial scan
@@ -91,8 +108,17 @@ namespace DuelLinksAccess
                 _initialScanDelay -= Time.deltaTime;
                 if (_initialScanDelay <= 0f)
                     DoInitialScan();
+                _lastUpdateAt = Time.unscaledTime;
                 return;
             }
+
+            // A dialog of the editor (menu, filter, search, skill, ...) held
+            // the update chain: this handler never ran meanwhile, so its lists
+            // may be stale (a search changes the collection).
+            float now = Time.unscaledTime;
+            if (_lastUpdateAt >= 0f && now - _lastUpdateAt > 0.5f)
+                Resume(vc, goName);
+            _lastUpdateAt = now;
 
             ProcessInput();
         }
@@ -100,6 +126,55 @@ namespace DuelLinksAccess
         #endregion
 
         #region Lifecycle
+
+        /// <summary>
+        /// Back in the same editor after one of its dialogs (menu, filter,
+        /// search, skill, accessories): keep the zone and position, refresh
+        /// the lists (a filter changes the collection) and say where focus is.
+        /// </summary>
+        private void Resume(DeckEdit2ViewController vc, string goName)
+        {
+            int collectionBefore = _vc != null ? _collectionMrks.Count : _collectionCountAtExit;
+            _vc = vc;
+            _lastVcGoName = goName;
+            _wasActive = true;
+            IsActive = true;
+            _initialScanDone = true;
+            _filterMenu.Close();
+            RefreshAllLists();
+            var list = GetCurrentList();
+            _focusIndex = list.Count == 0 ? 0 : Mathf.Clamp(_focusIndex, 0, list.Count - 1);
+            DebugLogger.Log(LogCategory.Handler, "DeckEdit",
+                $"Resumed: zone={_currentZone}, focus={_focusIndex}, collection {collectionBefore} -> {_collectionMrks.Count}");
+
+            string status = FilterSortMenu.ReadStatus(_vc.filterAndSort);
+            bool statusChanged = _lastStatus != null && status != _lastStatus;
+            _lastStatus = status;
+            if (_collectionMrks.Count != collectionBefore || statusChanged)
+            {
+                // A filter, search or sort changed what the collection shows.
+                if (_currentZone == Zone.Collection) _focusIndex = 0;
+                ScreenReader.SayQueued(CollectionSummary());
+            }
+            if (list.Count > 0) AnnounceCurrentCard(queued: true);
+        }
+
+        /// <summary>"Collection, 12 cards. Sort: ..., Filter: On".</summary>
+        private string CollectionSummary()
+        {
+            string status = FilterSortMenu.ReadStatus(_vc?.filterAndSort);
+            return Loc.Get("deck_zone", Loc.Get("deck_zone_collection_name"), _collectionMrks.Count)
+                + (string.IsNullOrEmpty(status) ? "" : ". " + status);
+        }
+
+        private static bool IsSameVc(DeckEdit2ViewController a, DeckEdit2ViewController b)
+        {
+            try
+            {
+                return a != null && b != null && a.Pointer == b.Pointer && LabelExtractor.IsAlive(a.gameObject);
+            }
+            catch { return false; }
+        }
 
         private void Activate(DeckEdit2ViewController vc, string goName)
         {
@@ -138,6 +213,7 @@ namespace DuelLinksAccess
             }
 
             _initialScanDone = true;
+            _lastStatus = FilterSortMenu.ReadStatus(_vc?.filterAndSort);
             LogTrunkDiagnostics();
             ScreenReader.Say(Loc.Get("deck_edit_entered", mainCount, extraCount, collectionCount));
             AnnounceDeckOwner();
@@ -244,6 +320,12 @@ namespace DuelLinksAccess
         {
             _wasActive = false;
             IsActive = false;
+            // Kept so a return from one of the editor's dialogs resumes
+            // where the user was instead of starting over.
+            _resumeVc = _vc;
+            _collectionCountAtExit = _collectionMrks.Count;
+            _filterMenu.Close();
+            _lastUpdateAt = -1f;
             _vc = null;
             _mainDeckMrks.Clear();
             _extraDeckMrks.Clear();
@@ -386,6 +468,45 @@ namespace DuelLinksAccess
 
         private void ProcessInput()
         {
+            // Filter and sort options list owns the keys while open.
+            if (_filterMenu.IsOpen)
+            {
+                if (!_filterMenu.Update())
+                {
+                    RefreshCollectionList();
+                    // Quick filters were announced by the menu itself; a
+                    // dialog it opened is compared on Resume.
+                    _lastStatus = FilterSortMenu.ReadStatus(_vc?.filterAndSort);
+                    if (_currentZone == Zone.Collection)
+                        _focusIndex = Mathf.Clamp(_focusIndex, 0, Math.Max(0, _collectionMrks.Count - 1));
+                }
+                return;
+            }
+
+            bool ctrl = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
+
+            // Ctrl+F — text search dialog; F — filter and sort options
+            if (InputManager.TryConsumeKeyDown(KeyCode.F))
+            {
+                if (ctrl) OpenTextSearch();
+                else OpenFilterMenu();
+                return;
+            }
+
+            // M — deck MENU dialog (share, sample draw, decklists, foil order)
+            if (InputManager.TryConsumeKeyDown(KeyCode.M))
+            {
+                OpenDeckMenu();
+                return;
+            }
+
+            // C — copy this deck to another slot
+            if (InputManager.TryConsumeKeyDown(KeyCode.C))
+            {
+                CopyDeck();
+                return;
+            }
+
             // Tab / Shift+Tab — switch zone
             if (InputManager.TryConsumeKeyDown(KeyCode.Tab))
             {
@@ -862,6 +983,84 @@ namespace DuelLinksAccess
             {
                 DebugLogger.Log(LogCategory.Handler, "DeckEdit",
                     $"OpenAutoBuild error: {ex.Message}");
+                ScreenReader.Say(Loc.Get("deck_operation_error"));
+            }
+        }
+
+        /// <summary>
+        /// F: the collection's filter and sort options as a list (quick
+        /// filters, Detailed Filter, Text Search, sort, order, clear).
+        /// </summary>
+        private void OpenFilterMenu()
+        {
+            if (!_filterMenu.Open(_vc?.filterAndSort, () =>
+                {
+                    RefreshCollectionList();
+                    return CollectionSummary();
+                }))
+            {
+                DebugLogger.Log(LogCategory.Handler, "DeckEdit", "Filter bar not available");
+                ScreenReader.Say(Loc.Get("deck_operation_error"));
+            }
+        }
+
+        /// <summary>Ctrl+F: the Text Search dialog (search box: Enter, type, Enter).</summary>
+        private void OpenTextSearch()
+        {
+            try
+            {
+                var fs = _vc?.filterAndSort;
+                if (fs == null)
+                {
+                    ScreenReader.Say(Loc.Get("deck_operation_error"));
+                    return;
+                }
+                fs.SearchSettingClicked(true);
+                DebugLogger.Log(LogCategory.Handler, "DeckEdit", "SearchSettingClicked(true) invoked");
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log(LogCategory.Handler, "DeckEdit", $"OpenTextSearch error: {ex.Message}");
+                ScreenReader.Say(Loc.Get("deck_operation_error"));
+            }
+        }
+
+        /// <summary>M: the deck MENU dialog (DeckEdit2ViewController.deckMenuClicked).</summary>
+        private void OpenDeckMenu()
+        {
+            try
+            {
+                if (_vc == null)
+                {
+                    ScreenReader.Say(Loc.Get("deck_operation_error"));
+                    return;
+                }
+                _vc.deckMenuClicked();
+                DebugLogger.Log(LogCategory.Handler, "DeckEdit", "deckMenuClicked() invoked");
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log(LogCategory.Handler, "DeckEdit", $"OpenDeckMenu error: {ex.Message}");
+                ScreenReader.Say(Loc.Get("deck_operation_error"));
+            }
+        }
+
+        /// <summary>C: Copy Deck (DeckEdit2ViewController.copyClicked), when the game allows it.</summary>
+        private void CopyDeck()
+        {
+            try
+            {
+                if (_vc == null || !_vc.isDeckCopyable())
+                {
+                    ScreenReader.Say(Loc.Get("deck_copy_unavailable"));
+                    return;
+                }
+                _vc.copyClicked();
+                DebugLogger.Log(LogCategory.Handler, "DeckEdit", "copyClicked() invoked");
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log(LogCategory.Handler, "DeckEdit", $"CopyDeck error: {ex.Message}");
                 ScreenReader.Say(Loc.Get("deck_operation_error"));
             }
         }

@@ -12,7 +12,7 @@ namespace DuelLinksAccess
     /// Activated only when the top content VC is CardListViewController with Mode == SelProcess
     /// or SelProcessDetail — these are the modes used when converting cards at the Card Trader.
     /// </summary>
-    public class CardCatalogHandler
+    public partial class CardCatalogHandler
     {
         #region Fields
 
@@ -24,6 +24,8 @@ namespace DuelLinksAccess
         private int _cachedListNum;
 
         private bool _scanDone;
+        private int _chronicleWaits;
+        private const int ChronicleWaitMax = 8;
         private float _scanDelay;
 
         private float _cooldown;
@@ -101,6 +103,14 @@ namespace DuelLinksAccess
                 return;
             }
 
+            // Another list on top of this one (same object name), e.g. the SR
+            // cards after a pack. Start over, so it passes the ready check.
+            if (_wasActive && _vc != null && _vc.Pointer != vc.Pointer)
+            {
+                Deactivate();
+                return;
+            }
+
             string goName = vc.gameObject?.name ?? "";
             if (!_wasActive || goName != _lastGoName)
                 Activate(vc, goName);
@@ -151,6 +161,7 @@ namespace DuelLinksAccess
             _cachedListNum = 0;
             _scanDone = false;
             _scanDelay = 0.5f;
+            _chronicleWaits = 0;
             _prevMode = GetCurrentMode();
             _detailMrk = 0;
             _processMrk = 0;
@@ -171,7 +182,10 @@ namespace DuelLinksAccess
                 DumpMethodRvas();
             }
 
-            ScreenReader.Say(Loc.Get("catalog_entered"));
+            // The conversion hint (B for batch conversion) only fits the
+            // goldButton catalog; the card-select picker gets its own.
+            ScreenReader.Say(IsObtainedList() ? DescribeObtainedList()
+                : Loc.Get(_hasGoldButton ? "catalog_entered" : "catalog_entered_select"));
             // goldButton present => card->gold conversion catalog. Absent => the
             // shared SelProcess card-select picker, which several trader flows
             // reuse (ChangeCard "give a card for this", and Chronicle "Special
@@ -250,6 +264,18 @@ namespace DuelLinksAccess
                         try { ready = vc.getListNum() > 0; }
                         catch { }
                     }
+                    // An empty list is ready too once the game shows its
+                    // "No cards found" notice (CardTransfer's Exchangeable
+                    // Cards list when the player owns none of them).
+                    if (!ready)
+                    {
+                        try
+                        {
+                            ready = vc.noCardInfo?.gameObject?.activeInHierarchy == true
+                                || vc.noCardInfo2?.gameObject?.activeInHierarchy == true;
+                        }
+                        catch { }
+                    }
                     if (!ready) return null;
                 }
 
@@ -280,21 +306,108 @@ namespace DuelLinksAccess
 
         private void DoScan()
         {
+            // Chronicle storage: the 50 slots exist before their contents
+            // load, so an early scan reads "0 of 50 used, empty slot 1" over
+            // filled slots. Wait briefly for a used count (an empty storage
+            // just announces after the wait).
+            if (GetCurrentMode() == CardListViewController.MODE.Chronicle
+                && _chronicleWaits < ChronicleWaitMax)
+            {
+                int used = 0;
+                try { used = _vc.getChronicleNum(); } catch { }
+                if (used == 0)
+                {
+                    _chronicleWaits++;
+                    _scanDelay = 0.25f;
+                    return;
+                }
+            }
+
             _cachedListNum = SafeGetListNum();
             _scanDone = true;
 
             DebugLogger.Log(LogCategory.Handler, "CardCatalog",
                 $"Scan: {_cachedListNum} cards, mode={GetCurrentMode()}");
 
+            // Screen title and notice ("Exchange Forbidden Cards", "You can
+            // exchange one of the following cards.") — read live from the
+            // game's own banner / message objects.
+            string header = ReadHeaderText();
+            if (header != null) ScreenReader.SayQueued(header);
+
             if (_cachedListNum > 0)
             {
-                ScreenReader.SayQueued(Loc.Get("catalog_card_count", _cachedListNum));
+                string count = Loc.Get(IsObtainedList()
+                    ? "catalog_obtained_count" : "catalog_card_count", _cachedListNum);
+                if (GetCurrentMode() == CardListViewController.MODE.Chronicle)
+                {
+                    try
+                    {
+                        count = Loc.Get("chronicle_slot_count",
+                            _vc.getChronicleNum(), _vc.getChronicleMaxNum());
+                    }
+                    catch { }
+                }
+                ScreenReader.SayQueued(count);
                 AnnounceCurrentCard(queued: true);
             }
             else
             {
-                ScreenReader.SayQueued(Loc.Get("catalog_no_cards"));
+                // Prefer the game's own empty-list notice ("No cards found").
+                var notice = new List<string>();
+                try
+                {
+                    AddActiveText(_vc?.noCardInfo?.transform, notice);
+                    AddActiveText(_vc?.noCardInfo2?.transform, notice);
+                }
+                catch { }
+                ScreenReader.SayQueued(notice.Count > 0 ? notice[0] : Loc.Get("catalog_no_cards"));
             }
+        }
+
+        /// <summary>
+        /// Screen title + notice of the catalog, e.g. ChangeCard's "Exchange
+        /// Forbidden Cards" / "You can exchange one of the following cards.".
+        /// The title is the shared header's HeaderText (base layer); the
+        /// notice is the list's UpperInfoText. Null when neither is shown.
+        /// </summary>
+        private string ReadHeaderText()
+        {
+            var parts = new List<string>();
+            try
+            {
+                var namedMgr = Il2CppYgomSystem.UI.ViewControllerManager.namedManager;
+                Il2CppYgomSystem.UI.ViewControllerManager baseMgr = null;
+                if (namedMgr != null && namedMgr.TryGetValue("base", out baseMgr) && baseMgr != null)
+                    AddActiveText(FindChild(baseMgr.GetStackTopViewController()?.transform, "HeaderText"), parts);
+
+                AddActiveText(FindChild(_vc?.transform, "UpperInfoText"), parts);
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log(LogCategory.Handler, "CardCatalog", $"ReadHeaderText error: {ex.Message}");
+            }
+            return parts.Count > 0 ? string.Join(". ", parts) : null;
+        }
+
+        private static Transform FindChild(Transform root, string name)
+        {
+            if (root == null) return null;
+            if (root.name == name) return root;
+            for (int i = 0; i < root.childCount; i++)
+            {
+                var found = FindChild(root.GetChild(i), name);
+                if (found != null) return found;
+            }
+            return null;
+        }
+
+        private static void AddActiveText(Transform t, List<string> parts)
+        {
+            if (t == null || !t.gameObject.activeInHierarchy) return;
+            var text = t.GetComponent<UnityEngine.UI.Text>();
+            string s = LabelExtractor.StripRichText(text?.text)?.Trim();
+            if (!string.IsNullOrEmpty(s) && !parts.Contains(s)) parts.Add(s);
         }
 
         #endregion
@@ -412,7 +525,8 @@ namespace DuelLinksAccess
                 || InputManager.TryConsumeKeyDown(KeyCode.KeypadEnter)
                 || InputManager.TryConsumeKeyDown(KeyCode.Space))
             {
-                ActivateFocused();
+                if (IsObtainedList()) ContinueFromObtainedList();
+                else ActivateFocused();
                 return;
             }
 
@@ -423,7 +537,7 @@ namespace DuelLinksAccess
                 return;
             }
 
-            if (InputManager.TryConsumeKeyDown(KeyCode.B))
+            if (!IsObtainedList() && InputManager.TryConsumeKeyDown(KeyCode.B))
             {
                 BatchConvert();
                 return;
@@ -432,7 +546,8 @@ namespace DuelLinksAccess
             if (InputManager.TryConsumeKeyDown(KeyCode.Escape)
                 || InputManager.TryConsumeKeyDown(KeyCode.Backspace))
             {
-                GoBack();
+                if (IsObtainedList()) ContinueFromObtainedList();
+                else GoBack();
                 return;
             }
         }
@@ -556,6 +671,26 @@ namespace DuelLinksAccess
         /// </summary>
         private void ActivateFocused()
         {
+            if (IsChronicleAddCell(_focusIndex))
+            {
+                // The "+" after the storage slots: the game's add-slots
+                // dialog (DialogHandler reads it).
+                try { _vc.createAddChronicleDialog(); }
+                catch (Exception ex)
+                {
+                    DebugLogger.Log(LogCategory.Handler, "CardCatalog",
+                        $"createAddChronicleDialog failed: {ex.Message}");
+                    ScreenReader.Say(Loc.Get("chronicle_add_failed"));
+                }
+                return;
+            }
+            if (GetCurrentMode() == CardListViewController.MODE.Chronicle
+                && SafeGetListItemMrk(_focusIndex) <= 0)
+            {
+                ScreenReader.Say(Loc.Get("chronicle_empty_slot", _focusIndex + 1));
+                return;
+            }
+
             if (!_hasGoldButton
                 && GetCurrentMode() == CardListViewController.MODE.SelProcessDetail)
             {
@@ -1276,7 +1411,11 @@ namespace DuelLinksAccess
             if (_focusIndex < 0 || _focusIndex >= _cachedListNum) _focusIndex = 0;
 
             int mrk = SafeGetListItemMrk(_focusIndex);
-            string label = FormatCard(mrk, verbose);
+            string label = mrk <= 0 && GetCurrentMode() == CardListViewController.MODE.Chronicle
+                ? (IsChronicleAddCell(_focusIndex)
+                    ? Loc.Get("chronicle_add_slots")
+                    : Loc.Get("chronicle_empty_slot", _focusIndex + 1))
+                : FormatCard(mrk, verbose);
             string text = Loc.Get("ticket_card_position", _focusIndex + 1, _cachedListNum, label);
 
             if (queued) ScreenReader.SayQueued(text); else ScreenReader.Say(text);
@@ -1318,12 +1457,19 @@ namespace DuelLinksAccess
             // picker (ChangeCard trade / Special Processing) uses the game's
             // source-eligibility check instead — isGoldable is unrelated there
             // and would wrongly read "not convertible" against every card.
-            if (_hasGoldButton)
+            if (IsObtainedList())
+            {
+                if (IsNewCard(mrk)) parts.Insert(1, Loc.Get("openpack_new"));
+            }
+            else if (_hasGoldButton)
             {
                 parts.Add(goldable ? Loc.Get("catalog_convertible") : Loc.Get("catalog_not_convertible"));
             }
-            else
+            else if (GetCurrentMode() != CardListViewController.MODE.List)
             {
+                // ChangeCard exchange list (MODE.List): every entry is one of
+                // the offered cards, so "can be used" would read on all of them
+                // and carry nothing — announced only in the source pickers.
                 bool selectable = false;
                 try { selectable = _vc?.IsCardSrcButtonActivate(mrk) ?? false; } catch { }
                 parts.Add(selectable ? Loc.Get("catalog_selectable") : Loc.Get("catalog_not_selectable"));
@@ -1338,6 +1484,22 @@ namespace DuelLinksAccess
             }
 
             return string.Join(", ", parts);
+        }
+
+        /// <summary>
+        /// Chronicle Card storage lists its slots (empty ones have no card),
+        /// then one "+" cell that buys more slots when expandable.
+        /// </summary>
+        private bool IsChronicleAddCell(int index)
+        {
+            if (_vc == null || GetCurrentMode() != CardListViewController.MODE.Chronicle) return false;
+            try
+            {
+                return index >= _vc.getChronicleMaxNum()
+                    && _vc.isChronicleExpandable()
+                    && SafeGetListItemMrk(index) <= 0;
+            }
+            catch { return false; }
         }
 
         private int SafeGetListNum()

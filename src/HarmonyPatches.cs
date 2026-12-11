@@ -32,9 +32,11 @@ namespace DuelLinksAccess
                 bool push = PatchViewControllerManagerPush(harmony);
                 bool pop = PatchViewControllerManagerPop(harmony);
                 bool runEffect = PatchDuelClientRunEffect(harmony);
+                PatchDuelCommonDialogOpenYesNo(harmony);
                 PatchUserTutorialDialog(harmony);
                 PatchTutorialManagerFetch(harmony);
                 PatchTutorialManagerNotificator(harmony);
+                PatchItemWidgetSetItem(harmony);
 
                 _applied = HarmonyPatchPolicy.RequiredPatchesApplied(
                     push, pop, runEffect);
@@ -122,6 +124,45 @@ namespace DuelLinksAccess
             harmony.Patch(targetMethod, postfix: new HarmonyMethod(postfix));
             DebugLogger.Log(LogCategory.State, "Harmony", "Patched DuelClient.RunEffect");
             return true;
+        }
+
+        // Optional: signals every new duel yes/no prompt so DuelHandler can
+        // tell a repeated prompt with identical text (e.g. a second tribute
+        // summon of the same monster) apart from stale text the game leaves
+        // in the dialog after an answer. DuelHandler falls back to
+        // close-detection if this patch is unavailable.
+        private static void PatchDuelCommonDialogOpenYesNo(HarmonyLib.Harmony harmony)
+        {
+            try
+            {
+                var targetType = typeof(Il2CppYgomGame.Duel.DuelCommonDialog);
+                var targetMethod = AccessTools.Method(targetType, "OpenYesNo",
+                    new Type[]
+                    {
+                        typeof(string), typeof(Il2CppSystem.Action),
+                        typeof(Il2CppSystem.Action), typeof(bool), typeof(float),
+                        typeof(bool), typeof(bool)
+                    });
+
+                if (targetMethod == null)
+                {
+                    MelonLogger.Warning("Could not find DuelCommonDialog.OpenYesNo");
+                    return;
+                }
+
+                if (IsPatchedByOwner(targetMethod, harmony)) return;
+
+                var postfix = typeof(HarmonyPatches).GetMethod(
+                    nameof(OpenYesNo_Postfix),
+                    BindingFlags.Static | BindingFlags.NonPublic);
+
+                harmony.Patch(targetMethod, postfix: new HarmonyMethod(postfix));
+                DebugLogger.Log(LogCategory.State, "Harmony", "Patched DuelCommonDialog.OpenYesNo");
+            }
+            catch (Exception ex)
+            {
+                MelonLogger.Warning($"Failed to patch DuelCommonDialog.OpenYesNo: {ex.Message}");
+            }
         }
 
         // Diagnostic patches for the tutorial gate. We don't yet know what
@@ -222,6 +263,37 @@ namespace DuelLinksAccess
             }
         }
 
+        /// <summary>
+        /// Records which item each Htjson ItemWidget shows (gift rows, login
+        /// bonus cells, bonus stamps): the id is only in SetItem's dictionary.
+        /// </summary>
+        private static void PatchItemWidgetSetItem(HarmonyLib.Harmony harmony)
+        {
+            try
+            {
+                var targetType = typeof(Il2CppYgomGame.Htjson.ItemWidget);
+                var targetMethod = AccessTools.Method(targetType, "SetItem");
+                if (targetMethod == null)
+                {
+                    MelonLogger.Warning("Could not find ItemWidget.SetItem");
+                    return;
+                }
+
+                if (IsPatchedByOwner(targetMethod, harmony)) return;
+
+                var postfix = typeof(HarmonyPatches).GetMethod(
+                    nameof(ItemWidgetSetItem_Postfix),
+                    BindingFlags.Static | BindingFlags.NonPublic);
+
+                harmony.Patch(targetMethod, postfix: new HarmonyMethod(postfix));
+                DebugLogger.Log(LogCategory.State, "Harmony", "Patched ItemWidget.SetItem");
+            }
+            catch (Exception ex)
+            {
+                MelonLogger.Warning($"Failed to patch ItemWidget.SetItem: {ex.Message}");
+            }
+        }
+
         #endregion
 
         private static bool IsPatchedByOwner(
@@ -272,6 +344,19 @@ namespace DuelLinksAccess
             }
         }
 
+        private static void OpenYesNo_Postfix()
+        {
+            try
+            {
+                DuelHandler.OnYesNoOpened();
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log(LogCategory.Handler, "DuelPatch",
+                    $"OpenYesNo postfix error: {ex.Message}");
+            }
+        }
+
         private static void UserTutorialDialog_Prefix(int _id_)
         {
             if (!DiagnosticPolicy.ShouldCollect(Main.DebugMode)) return;
@@ -308,6 +393,13 @@ namespace DuelLinksAccess
                 DebugLogger.Log(LogCategory.Game, "Tutorial",
                     $"TutorialManagerFetch_Prefix error: {ex.Message}");
             }
+        }
+
+        private static void ItemWidgetSetItem_Postfix(
+            Il2CppYgomGame.Htjson.ItemWidget __instance,
+            Il2CppSystem.Collections.Generic.Dictionary<string, Il2CppSystem.Object> dic)
+        {
+            ItemWidgetRegistry.Record(__instance, dic);
         }
 
         private static void TutorialManagerNotificator_Prefix(Il2CppSystem.Object obj)

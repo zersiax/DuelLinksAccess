@@ -97,6 +97,7 @@ namespace DuelLinksAccess
                     _focusIndex = 0;
                     DumpState("content ready");
                     AnnounceFocus(cells);
+                    AnnounceConfirmListHint();
                     return;
                 }
 
@@ -117,6 +118,7 @@ namespace DuelLinksAccess
                     _loadResultMsg = Loc.Get("transfer_cost_shortage", costName, owned, need);
                     DumpState("cost-card shortage");
                     ScreenReader.Say(_loadResultMsg);
+                    AnnounceConfirmListHint();
                     return;
                 }
 
@@ -136,6 +138,7 @@ namespace DuelLinksAccess
                     DumpState("gave up waiting");
                     DumpHierarchy();
                     ScreenReader.Say(_loadResultMsg);
+                    AnnounceConfirmListHint();
                 }
             }
 
@@ -145,6 +148,10 @@ namespace DuelLinksAccess
                 || InputManager.TryConsumeKeyDown(KeyCode.Backspace))
             {
                 GoBack();
+            }
+            else if (InputManager.TryConsumeKeyDown(KeyCode.L))
+            {
+                OpenConfirmList();
             }
             else if (InputManager.TryConsumeKeyDown(KeyCode.LeftArrow)
                 || InputManager.TryConsumeKeyDown(KeyCode.RightArrow)
@@ -264,6 +271,13 @@ namespace DuelLinksAccess
                 return;
             }
 
+            // L opens the game's "Exchangeable Cards" list (11.2 confirmListButton).
+            if (InputManager.TryConsumeKeyDown(KeyCode.L))
+            {
+                OpenConfirmList();
+                return;
+            }
+
             // Re-read the focused card (C/I, the mod's standard "current item" keys).
             if (InputManager.TryConsumeKeyDown(KeyCode.C)
                 || InputManager.TryConsumeKeyDown(KeyCode.I))
@@ -333,6 +347,58 @@ namespace DuelLinksAccess
                 ScreenReader.Say(Loc.Get("transfer_not_selectable"));
 
             DumpState($"after CardClicked (mrk={SafeMrk(cell)} idx={SafeIndex(cell)})");
+        }
+
+        /// <summary>
+        /// Label of the game's "Exchangeable Cards" button (11.2
+        /// confirmListButton / confirmListText) when it is shown, else null.
+        /// </summary>
+        private string GetConfirmListLabel()
+        {
+            try
+            {
+                var btn = _vc?.confirmListButton;
+                if (btn == null || !btn.gameObject.activeInHierarchy) return null;
+                string label = LabelExtractor.StripRichText(_vc.confirmListText?.text ?? "")?.Trim();
+                return string.IsNullOrEmpty(label) ? Loc.Get("transfer_list_default") : label;
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log(LogCategory.Handler, "CardTransfer", $"confirmListButton read failed: {ex.Message}");
+                return null;
+            }
+        }
+
+        private void AnnounceConfirmListHint()
+        {
+            string label = GetConfirmListLabel();
+            if (label != null) ScreenReader.SayQueued(Loc.Get("transfer_list_hint", label));
+        }
+
+        /// <summary>
+        /// L: opens the "Exchangeable Cards" list through the game's own
+        /// handler (OnClickConfirmButton, the button's click target).
+        /// </summary>
+        private void OpenConfirmList()
+        {
+            _cooldown = CooldownTime;
+            string label = GetConfirmListLabel();
+            if (label == null)
+            {
+                ScreenReader.Say(Loc.Get("transfer_list_unavailable"));
+                return;
+            }
+            try
+            {
+                _vc.OnClickConfirmButton();
+                ScreenReader.Say(label);
+                DebugLogger.Log(LogCategory.Handler, "CardTransfer", "OnClickConfirmButton()");
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log(LogCategory.Handler, "CardTransfer", $"OnClickConfirmButton failed: {ex.Message}");
+                ScreenReader.Say(Loc.Get("ticket_activate_error"));
+            }
         }
 
         /// <summary>

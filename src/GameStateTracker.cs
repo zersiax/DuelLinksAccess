@@ -425,6 +425,10 @@ namespace DuelLinksAccess
                 bool suppressTutorialArrow = newScreen == GameScreen.Dialog
                     && LastViewControllerName == "TutorialArrowPart";
                 string text = Loc.Get(locKey);
+                // Htjson pages (Duel Trials, Player Profile, ...) carry their
+                // own title; "Notices" is only the fallback.
+                if (newScreen == GameScreen.Notices)
+                    text = ContentPageTitle() ?? text;
                 if (!string.IsNullOrEmpty(text) && !suppressDuelDialog && !suppressTutorialArrow)
                 {
                     ScreenReader.Say(text);
@@ -432,6 +436,26 @@ namespace DuelLinksAccess
             }
 
             OnScreenChanged?.Invoke(oldScreen, newScreen);
+        }
+
+        /// <summary>
+        /// The "title" argument of the top content page (Htjson pages pass
+        /// it, e.g. "Duel Trials"), or null.
+        /// </summary>
+        public static string ContentPageTitle()
+        {
+            try
+            {
+                var named = Il2CppYgomSystem.UI.ViewControllerManager.namedManager;
+                Il2CppYgomSystem.UI.ViewControllerManager mgr;
+                if (named == null || !named.TryGetValue("content", out mgr) || mgr == null) return null;
+                var args = mgr.GetStackTopViewController()?.Args;
+                Il2CppSystem.Object title;
+                if (args == null || !args.TryGetValue("title", out title) || title == null) return null;
+                string t = LabelExtractor.StripRichText(title.ToString())?.Trim();
+                return string.IsNullOrEmpty(t) || t.StartsWith("<") ? null : t;
+            }
+            catch { return null; }
         }
 
         /// <summary>

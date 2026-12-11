@@ -25,6 +25,8 @@
     <Compile Include="..\..\src\DeckEditPolicy.cs" Link="Source\DeckEditPolicy.cs" />
     <Compile Include="..\..\src\DiagnosticPolicy.cs" Link="Source\DiagnosticPolicy.cs" />
     <Compile Include="..\..\src\DialogMixComposer.cs" Link="Source\DialogMixComposer.cs" />
+    <Compile Include="..\..\src\DuelEventDecoder.cs" Link="Source\DuelEventDecoder.cs" />
+    <Compile Include="..\..\src\DuelSpeechPolicy.cs" Link="Source\DuelSpeechPolicy.cs" />
     <Compile Include="..\..\src\DuelTurnTracker.cs" Link="Source\DuelTurnTracker.cs" />
     <Compile Include="..\..\src\DuelZoneActionPolicy.cs" Link="Source\DuelZoneActionPolicy.cs" />
     <Compile Include="..\..\src\DuelPositionTracker.cs" Link="Source\DuelPositionTracker.cs" />
@@ -40,6 +42,7 @@
     <Compile Include="..\..\src\TradeExecutionPolicy.cs" Link="Source\TradeExecutionPolicy.cs" />
     <Compile Include="..\..\src\TutorialArrowPolicy.cs" Link="Source\TutorialArrowPolicy.cs" />
     <Compile Include="..\..\src\TurnAnnouncementTracker.cs" Link="Source\TurnAnnouncementTracker.cs" />
+    <Compile Include="..\..\src\WindowClickMapper.cs" Link="Source\WindowClickMapper.cs" />
   </ItemGroup>
 
 </Project>

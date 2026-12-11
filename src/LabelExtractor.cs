@@ -32,6 +32,61 @@ namespace DuelLinksAccess
             result = TrySkillSelectItem(go);
             if (result != null) return result;
 
+            // 0a. Htjson ItemWidget rows (gifts, login bonus, stamps, rewards):
+            //     the item itself is only an icon — name it from its item id
+            result = TryItemWidget(go);
+            if (result != null) return result;
+
+            // 0b. Htjson CardWidget — card picture, name it from its card id
+            result = TryCardWidget(go);
+            if (result != null) return result;
+
+            // 0c. Htjson SeekWidget page arrows — icon-only buttons
+            result = TrySeekButton(go);
+            if (result != null) return result;
+            result = TryPagerArrow(go);
+            if (result != null) return result;
+            result = TryScenePlayButton(go);
+            if (result != null) return result;
+
+            // 0d. Banner menus (Duel Studio) — logo art only, name by banner id
+            result = TryListMenuBanner(go);
+            if (result != null) return result;
+
+            // 0e. Speed / Rush switch on Htjson pages — sprite only
+            result = TryRuleButton(go);
+            if (result != null) return result;
+
+            // 0f. Decklists recipe panel — title, skill, completion, date
+            result = TryDeckRecipeItem(go);
+            if (result != null) return result;
+
+            // 0g. Customization sleeves / mats — picture only, id in texture
+            result = TryCustomizeAccessory(go);
+            if (result != null) return result;
+
+            // 0h. World banner with only a series logo (Scene Album)
+            result = TrySeriesLogoButton(go);
+            if (result != null) return result;
+
+            // 0i. Scene Album scene — title, category, lock and gold price
+            result = TryAlbumScene(go);
+            if (result != null) return result;
+
+            // 0j. Row with a Speed / Rush badge beside it (KC Report)
+            result = TryRuleBadgeRow(go);
+            if (result != null) return result;
+
+            // 0k. PvP Arena mode banners and their deck buttons
+            result = TryPvpBanner(go);
+            if (result != null) return result;
+
+            // 0l. Pre-duel screen: deck panel and the Alt Style missions icon
+            result = TryHomeDeckPanel(go);
+            if (result != null) return result;
+            if (go.transform.parent != null && go.transform.parent.name.StartsWith("ASMissionButton"))
+                return Loc.Get("alt_style_missions");
+
             // 1. YgomButton.textLabel — explicit text reference on the button
             result = TryYgomButtonTextLabel(go);
             if (result != null) return result;
@@ -52,6 +107,10 @@ namespace DuelLinksAccess
             result = TryDuelTrialsBanner(go);
             if (result != null) return result;
 
+            // 5b. Text-less "i" icon button (pack / item details)
+            result = TryInfoIconButton(go);
+            if (result != null) return result;
+
             // 6. HtjsonNode replaceParam — Htjson pages store content in dictionaries
             result = TryHtjsonNodeData(go);
             if (result != null) return result;
@@ -70,6 +129,11 @@ namespace DuelLinksAccess
 
             // 10. Parent/sibling text — button may have its label nearby
             result = TryParentSiblingText(go);
+            if (result != null) return result;
+
+            // 10b. Text-less image directly on an Htjson page — the page's
+            //      "tap to continue" target (campaign notices, stamp NEXT)
+            result = TryPageTapTarget(go);
             if (result != null) return result;
 
             // 11. Cleaned-up GO name as last resort
@@ -166,6 +230,27 @@ namespace DuelLinksAccess
                 catch { }
             }
             return null;
+        }
+
+        /// <summary>
+        /// Joins text parts into one announcement, adding ". " only after a
+        /// part that doesn't already end a sentence (was "replay(s).. You").
+        /// </summary>
+        public static string JoinSentences(System.Collections.Generic.IEnumerable<string> parts)
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (var raw in parts)
+            {
+                string p = raw?.Trim();
+                if (string.IsNullOrEmpty(p)) continue;
+                if (sb.Length > 0)
+                {
+                    char last = sb[sb.Length - 1];
+                    sb.Append(last == '.' || last == '!' || last == '?' || last == ':' ? " " : ". ");
+                }
+                sb.Append(p);
+            }
+            return sb.ToString();
         }
 
         /// <summary>
@@ -452,9 +537,31 @@ namespace DuelLinksAccess
         /// </summary>
         private static string TryPullDownEntry(GameObject go)
         {
+            if (go == null || !go.name.Contains("PullDownEntry")) return null;
+            string label = PullDownEntryText(go);
+            return label == null ? null : label + PullDownCheckSuffix(go);
+        }
+
+        /// <summary>
+        /// ", selected" when a PullDown entry shows the check mark beside the
+        /// current choice, otherwise empty.
+        /// </summary>
+        private static string PullDownCheckSuffix(GameObject go)
+        {
+            if (go == null || !go.name.Contains("PullDownEntry")) return "";
+            var check = go.transform.Find("Check");
+            return check != null && check.gameObject.activeSelf
+                ? ", " + Loc.Get("label_selected") : "";
+        }
+
+        private static string PullDownEntryText(GameObject go)
+        {
             try
             {
-                if (!go.name.Contains("PullDownEntry")) return null;
+                // Visible text in order: "Reward Multiplier" ":" " x 1" in one
+                // row, then the cost line with item icons.
+                string composed = ComposePullDownEntry(go);
+                if (composed != null) return composed;
 
                 // Try ALL Text components regardless of active state first
                 var allTexts = go.GetComponentsInChildren<Text>(true);
@@ -507,7 +614,9 @@ namespace DuelLinksAccess
                                 {
                                     DebugLogger.Log(LogCategory.Handler, "LabelEx",
                                         $"PullDown entry {entryIndex}: \"{label}\" (from Args)");
-                                    return label;
+                                    // Gate world picker entries are logos named
+                                    // by series code ("DM", "DSOD")
+                                    return HomeHandler.FriendlySeriesName(label);
                                 }
                             }
                         }
@@ -528,6 +637,199 @@ namespace DuelLinksAccess
 
         /// <summary>
         /// Strategy 4: Search children for YgomTextAccessor components.
+        /// <summary>
+        /// Label of a PullDown entry from its visible texts. Texts sharing a
+        /// horizontal row are joined ("Reward Multiplier: x 1"); "□" icon
+        /// placeholders become item names ("Gate Key ×40"). Null when the
+        /// entry shows no text.
+        /// </summary>
+        private static string ComposePullDownEntry(GameObject go)
+        {
+            var parts = new List<string>();
+            Transform lastParent = null;
+            foreach (var text in go.GetComponentsInChildren<Text>(false))
+            {
+                if (text == null || !text.enabled) continue;
+                string s = DescribeIconText(text)?.Trim();
+                if (string.IsNullOrEmpty(s)) continue;
+                var parent = text.transform.parent;
+                bool sameRow = parts.Count > 0 && parent == lastParent
+                    && parent != null && parent.GetComponent<HorizontalLayoutGroup>() != null;
+                if (sameRow)
+                    parts[parts.Count - 1] += (s == ":" ? "" : " ") + s;
+                else
+                    parts.Add(s);
+                lastParent = parent;
+            }
+            return parts.Count == 0 ? null : string.Join(", ", parts);
+        }
+
+        /// <summary>
+        /// True for a PullDown entry that shows nothing (no text, no icon):
+        /// the game leaves a blank template row above some lists.
+        /// </summary>
+        public static bool IsBlankPullDownEntry(GameObject go)
+        {
+            try
+            {
+                if (go == null || !go.name.Contains("PullDownEntry")) return false;
+                foreach (var text in go.GetComponentsInChildren<Text>(false))
+                    if (text != null && text.enabled && !string.IsNullOrWhiteSpace(StripRichText(text.text)))
+                        return false;
+                foreach (var img in go.GetComponentsInChildren<Image>(false))
+                {
+                    if (img == null || img.gameObject == go || !img.enabled || img.sprite == null) continue;
+                    string n = img.gameObject.name;
+                    if (n == "LineImage" || n == "Check") continue;
+                    return false;
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// Item name for an item icon sprite: "ItemA0100" is item id 100.
+        /// Null when the sprite is not an item icon or the id is unknown.
+        /// </summary>
+        public static string ItemNameFromSprite(string sprite)
+        {
+            if (string.IsNullOrEmpty(sprite) || !sprite.StartsWith("ItemA")) return null;
+            if (!int.TryParse(sprite.Substring(5), out int iid) || iid <= 0) return null;
+            try
+            {
+                string name = StripRichText(Il2CppYgomGame.Utility.ItemUtil.GetName(iid))?.Trim();
+                return string.IsNullOrEmpty(name) ? null : name;
+            }
+            catch { return null; }
+        }
+
+        /// <summary>
+        /// Text with "□" icon placeholders (the game draws an item icon over
+        /// each one) rewritten as "name ×amount", icons taken left to right.
+        /// Text without placeholders is returned stripped of markup.
+        /// </summary>
+        public static string DescribeIconText(Text text)
+        {
+            string raw = StripRichText(text?.text);
+            if (string.IsNullOrEmpty(raw) || raw.IndexOf('□') < 0) return raw;
+
+            // The game names each icon after its placeholder's character
+            // position ("icon0", "icon3"); their transforms do not reflect the
+            // drawn order, so sort by that index.
+            var icons = new List<KeyValuePair<int, string>>();
+            foreach (var img in text.GetComponentsInChildren<Image>(false))
+            {
+                string name = ItemNameFromSprite(img?.sprite?.name);
+                if (name == null) continue;
+                string goName = img.gameObject.name;
+                int order = goName.StartsWith("icon") && int.TryParse(goName.Substring(4), out int n)
+                    ? n : int.MaxValue;
+                icons.Add(new KeyValuePair<int, string>(order, name));
+            }
+            icons.Sort((a, b) => a.Key.CompareTo(b.Key));
+
+            var pieces = raw.Split('□');
+            var parts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(pieces[0])) parts.Add(pieces[0].Trim());
+            for (int i = 1; i < pieces.Length; i++)
+            {
+                string amount = pieces[i].Trim();
+                string name = i - 1 < icons.Count ? icons[i - 1].Value : null;
+                if (name != null)
+                    parts.Add(amount.Length > 0 ? Loc.Get("item_with_count", name, amount) : name);
+                else if (amount.Length > 0)
+                    parts.Add(amount);
+            }
+            return string.Join(", ", parts);
+        }
+
+        /// <summary>
+        /// PvP Arena (PvpMainMenu) banners: the mode name is title art
+        /// (GUI_T_ModeSelect_PVPTitle4 = Ranked Duels, ...). Reads the mode,
+        /// Speed / Rush, and the banner's own text (rank, season). The deck
+        /// button inside a banner reads "Deck: name, ace card".
+        /// </summary>
+        private static string TryPvpBanner(GameObject go)
+        {
+            try
+            {
+                if (go.GetComponent<Selectable>() == null) return null;
+                var bannerRoot = go.GetComponentInParent<Il2CppYgomGame.Menu.PvpMenuBannerHtjson>();
+                if (bannerRoot == null) return null;
+
+                if (go.transform.parent == null || go.transform.parent.name != "banner")
+                {
+                    // Deck button: holds the ace card and the deck name
+                    var card = go.GetComponentInChildren<Il2CppYgomGame.Htjson.CardWidget>(false);
+                    if (card == null) return null;
+                    string deck = null;
+                    var row = go.transform.parent;
+                    if (row != null)
+                        foreach (var t in row.GetComponentsInChildren<Text>(false))
+                        {
+                            string v = StripRichText(t.text)?.Trim();
+                            if (!string.IsNullOrEmpty(v)) { deck = v; break; }
+                        }
+                    int mrk = card.iid?.GetMrk() ?? 0;
+                    string ace = mrk > 0 ? StripRichText(Il2CppYgomGame.Card.Content.Instance?.GetName(mrk))?.Trim() : null;
+                    deck ??= Loc.Get("pvp_deck_unknown");
+                    return string.IsNullOrEmpty(ace)
+                        ? Loc.Get("pvp_deck", deck)
+                        : Loc.Get("pvp_deck_ace", deck, ace);
+                }
+
+                var parts = new List<string>();
+                string rule = null;
+                foreach (var img in go.GetComponentsInChildren<Image>(false))
+                {
+                    string n = img?.sprite?.name;
+                    if (n == null) continue;
+                    if (n.StartsWith("GUI_T_ModeSelect_PVPTitle") && parts.Count == 0)
+                    {
+                        string id = n.Substring("GUI_T_ModeSelect_PVPTitle".Length);
+                        string key = "pvp_banner_" + id;
+                        parts.Add(Loc.Has(key) ? Loc.Get(key) : Loc.Get("pvp_banner_unknown", id));
+                    }
+                    else if (n.StartsWith("GUI_T_RuleIcon") && rule == null)
+                    {
+                        if (n.EndsWith("_1")) rule = Loc.Get("skill_tag_speed");
+                        else if (n.EndsWith("_2")) rule = Loc.Get("skill_tag_rush");
+                    }
+                }
+                if (parts.Count == 0) return null;
+                if (rule != null) parts.Add(rule);
+
+                // Banner text outside the deck button, a row's pieces joined
+                // ("Rookie Rank" + "1"); the season line sits beside the button.
+                var texts = new List<Text>();
+                foreach (var t in go.GetComponentsInChildren<Text>(false)) texts.Add(t);
+                foreach (var t in go.transform.parent.GetComponentsInChildren<Text>(false))
+                    if (!t.transform.IsChildOf(go.transform)) texts.Add(t);
+                Transform lastRow = null;
+                foreach (var t in texts)
+                {
+                    if (t == null) continue;
+                    var sel = t.GetComponentInParent<Selectable>();
+                    if (sel != null && sel.gameObject != go) continue; // deck button text
+                    string v = StripRichText(t.text)?.Trim();
+                    if (string.IsNullOrEmpty(v)) continue;
+                    var rowT = t.transform.parent;
+                    if (rowT != null && rowT == lastRow && rowT.GetComponent<HorizontalLayoutGroup>() != null)
+                        parts[parts.Count - 1] += " " + v;
+                    else
+                        parts.Add(v);
+                    lastRow = rowT;
+                }
+                return string.Join(", ", parts);
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log(LogCategory.Handler, "LabelEx", $"PvP banner label failed: {ex.Message}");
+                return null;
+            }
+        }
+
         /// <summary>
         /// Extracts a string at a given index from an IL2CPP object that represents
         /// a string array. Tries multiple cast approaches since IL2CPP wrapping varies.
@@ -760,6 +1062,751 @@ namespace DuelLinksAccess
         /// On Htjson pages, a ButtonSet element is paired with a sibling TextArea
         /// that contains the item label. Checks the previous sibling for text content.
         /// </summary>
+        /// <summary>
+        /// Label for an Htjson ItemWidget row or cell: item name (from the id
+        /// recorded by <see cref="ItemWidgetRegistry"/>), amount, bonus
+        /// multiplier, the row's caption, and whether it is already received.
+        /// </summary>
+        private static string TryItemWidget(GameObject go)
+        {
+            var widget = ItemWidgetRegistry.FindOwningWidget(go);
+            if (widget == null) return null;
+
+            try
+            {
+                var parts = new List<string>();
+
+                string name = ItemWidgetRegistry.GetItemName(widget)
+                    ?? ActiveText(widget.itemName);
+                string count = ActiveText(widget.itemNumber);
+                string item = null;
+                if (name != null)
+                    item = count != null ? Loc.Get("item_with_count", name, count) : name;
+                else if (count != null)
+                    item = count;
+
+                string caption = ActiveText(widget.label);
+                if (caption != null && IsPlaceholderText(caption)) caption = null;
+                if (caption != null)
+                    caption = Regex.Replace(caption, @"\s*(\||\r?\n)\s*", ", ");
+
+                // Mission rows: the objective is the row, the item its reward.
+                // The world / character the mission belongs to ("GX",
+                // "Téa Gardner (DM)") is only in the row data. Character
+                // (Alt Style) missions show the objective beside the widget.
+                bool mission = TryMissionOwner(widget.gameObject, out string owner);
+                if (mission && caption == null)
+                {
+                    var rowTexts = MissionRowTexts(widget.gameObject);
+                    if (rowTexts.Count > 0) caption = string.Join(", ", rowTexts);
+                }
+                if (caption == null) mission = false;
+                string body = ActiveText(widget.body);
+                if (body != null && IsPlaceholderText(body)) body = null;
+
+                if (mission)
+                {
+                    // Objective, progress ("(0/3)"), then the reward.
+                    if (owner != null && !ContainsIgnoringSpaces(caption, owner))
+                        caption = Loc.Get("mission_owner", owner, caption);
+                    parts.Add(caption);
+                    if (body != null) parts.Add(body);
+                    if (item != null) parts.Add(Loc.Get("mission_reward", item));
+                }
+                else if (item != null)
+                    parts.Add(item);
+
+                string bonus = ActiveText(widget.itemBonus);
+                if (bonus != null) parts.Add(Loc.Get("item_bonus", bonus));
+
+                if (!mission)
+                {
+                    if (caption != null) parts.Add(caption);
+                    if (body != null) parts.Add(body);
+                }
+
+                if (widget.checkMark != null && widget.checkMark.activeInHierarchy)
+                    parts.Add(Loc.Get("item_received"));
+
+                if (parts.Count == 0) return null;
+                string label = string.Join(", ", parts);
+                DebugLogger.Log(LogCategory.Handler, "LabelEx", $"ItemWidget: \"{label}\"");
+                return label;
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log(LogCategory.Handler, "LabelEx", $"ItemWidget label failed: {ex.Message}");
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Case-insensitive Contains that ignores whitespace and invisible
+        /// format characters: mission owner names use non-breaking spaces
+        /// ("Weevil Underwood") where the displayed objective has plain ones.
+        /// </summary>
+        private static bool ContainsIgnoringSpaces(string text, string part)
+        {
+            string a = Regex.Replace(text, @"[\s\p{Cf}]", "");
+            string b = Regex.Replace(part, @"[\s\p{Cf}]", "");
+            return b.Length > 0 && a.IndexOf(b, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>
+        /// Texts shown beside a mission reward widget in its row: the
+        /// objective and progress ("Win 10 Duel(s) using ...", "(0/10)") in
+        /// the earlier text-only siblings of the widget (Character / Alt Style
+        /// missions, AnotherMissionDialog).
+        /// </summary>
+        private static List<string> MissionRowTexts(GameObject widgetGo)
+        {
+            var texts = new List<string>();
+            var row = widgetGo.transform.parent;
+            if (row == null) return texts;
+            for (int i = 0; i < widgetGo.transform.GetSiblingIndex(); i++)
+            {
+                var sib = row.GetChild(i);
+                if (!sib.gameObject.activeInHierarchy) continue;
+                if (sib.GetComponentInChildren<Selectable>(false) != null) continue;
+                foreach (var yta in sib.GetComponentsInChildren<Il2CppYgomSystem.UI.YgomTextAccessor>(false))
+                {
+                    string t = StripRichText(yta.text)?.Trim();
+                    if (!string.IsNullOrEmpty(t) && !IsPlaceholderText(t)) texts.Add(t);
+                }
+            }
+            return texts;
+        }
+
+        /// <summary>
+        /// True for a text that <see cref="MissionRowTexts"/> reads as part of
+        /// a mission row's label, so dialog text doesn't repeat it.
+        /// </summary>
+        public static bool IsMissionRowText(Transform text)
+        {
+            try
+            {
+                // Row shape: hl { vl { text, text }, ItemWidget }, and the
+                // widget has no caption of its own (else the text is not read
+                // as part of the row: Missions dialog section headings).
+                var container = text.parent;
+                var row = container?.parent;
+                if (row == null) return false;
+                if (container.GetComponentInChildren<Selectable>(false) != null) return false;
+                for (int i = container.GetSiblingIndex() + 1; i < row.childCount; i++)
+                {
+                    var widget = row.GetChild(i).GetComponent<Il2CppYgomGame.Htjson.ItemWidget>();
+                    if (widget == null || !widget.gameObject.activeInHierarchy) continue;
+                    return ActiveText(widget.label) == null
+                        && TryMissionOwner(widget.gameObject, out _);
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log(LogCategory.Handler, "LabelEx", $"IsMissionRowText failed: {ex.Message}");
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// True when <paramref name="go"/> (or one of its two parents) is an
+        /// Htjson node bound to a mission row: Missions dialog ("RankMissions")
+        /// or Character / Alt Style missions ("AnotherMissionDialog").
+        /// <paramref name="owner"/> is the row's "name": the world or
+        /// character the mission belongs to, or null (Events rows).
+        /// </summary>
+        private static bool TryMissionOwner(GameObject go, out string owner)
+        {
+            owner = null;
+            try
+            {
+                var t = go.transform;
+                for (int depth = 0; t != null && depth < 3; depth++, t = t.parent)
+                {
+                    var dict = t.GetComponent<Il2CppYgomSystem.Htjson.HtjsonNode>()?.replaceParam;
+                    if (dict == null) continue;
+                    if ((!dict.TryGetValue("%datapath%", out Il2CppSystem.Object path) || path == null)
+                        && !dict.TryGetValue("%sublooppath%", out path))
+                        continue;
+                    string dataPath = path?.ToString();
+                    if (string.IsNullOrEmpty(dataPath)) continue;
+                    if (!dataPath.Contains("RankMissions")
+                        && !dataPath.Contains("AnotherMissionDialog")) return false;
+
+                    string name = StripRichText(Il2CppYgomSystem.Utility.ClientWork
+                        .getStringByJsonPath(dataPath + ".name", ""))?.Trim();
+                    if (!string.IsNullOrEmpty(name) && !IsPlaceholderText(name))
+                        owner = name;
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log(LogCategory.Handler, "LabelEx", $"Mission owner lookup failed: {ex.Message}");
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Label for an Htjson CardWidget (e.g. a shop pack's featured card):
+        /// the card's name from its card id.
+        /// </summary>
+        private static string TryCardWidget(GameObject go)
+        {
+            try
+            {
+                var card = go.GetComponent<Il2CppYgomGame.Htjson.CardWidget>();
+                if (card == null) return null;
+
+                int mrk = card.iid?.GetMrk() ?? 0;
+                if (mrk <= 0) return null;
+
+                string name = Il2CppYgomGame.Card.Content.Instance?.GetName(mrk);
+                if (string.IsNullOrWhiteSpace(name)) return null;
+                string label = Loc.Get("label_card", StripRichText(name));
+
+                // Popularity Ranking: the card's link carries poss=true and
+                // its corner number is how many copies the player owns.
+                string link = NearestReplaceParam(go, "%link%");
+                if (link != null && link.Contains("poss=true"))
+                {
+                    var num = FindChildText(go, "CardNum");
+                    if (num != null) label = Loc.Get("label_card_owned", label, num);
+                }
+
+                // A short caption next to the card ("Rank: 1").
+                string caption = CardCaption(go, StripRichText(name));
+                return caption != null ? $"{caption}, {label}" : label;
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log(LogCategory.Handler, "LabelEx", $"CardWidget label failed: {ex.Message}");
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Duel Studio → Decklists: a recipe panel (DeckRecipeItem) is one
+        /// button whose first text is only the category tag ("KC Cup"). Read
+        /// tag, deck name, skill, completion rate, date and in-use / favorite
+        /// from its own text fields.
+        /// </summary>
+        private static string TryDeckRecipeItem(GameObject go)
+        {
+            try
+            {
+                var item = go.GetComponent<Il2CppYgomGame.Deck.DeckRecipeItem>();
+                if (item == null) return null;
+
+                var parts = new List<string>();
+                void Add(Text t, string format = null)
+                {
+                    string s = ActiveText(t);
+                    if (s == null) return;
+                    s = Regex.Replace(s, @"\s+", " ");
+                    parts.Add(format != null ? string.Format(format, s) : s);
+                }
+
+                Add(item.nameText);
+                Add(item.deckText);
+                Add(item.tag1Text);
+                Add(item.tag2Text);
+                Add(item.skillText, Loc.Get("recipe_skill"));
+                Add(item.ratioText, Loc.Get("recipe_completion"));
+                if (item.inSetIcon != null && item.inSetIcon.activeInHierarchy)
+                    parts.Add(Loc.Get("deck_tag_in_use"));
+                if (item.favIcon != null && item.favIcon.activeInHierarchy)
+                    parts.Add(Loc.Get("deck_tag_favorite"));
+                if (item.newIcon != null && item.newIcon.gameObject.activeInHierarchy)
+                    parts.Add(Loc.Get("recipe_new"));
+                Add(item.dateText);
+                Add(item.evalText);
+
+                return parts.Count > 0 ? string.Join(", ", parts) : null;
+            }
+            catch { return null; }
+        }
+
+        /// <summary>
+        /// Duel Studio → Customization (CustomizeViewController): sleeves
+        /// (SleeveBase, RawImage) and game mats (MatBase, Image) are pictures
+        /// whose texture / sprite is named after the item id, so the game's
+        /// ItemUtil names them. The section's two "Show List" buttons get the
+        /// section title ("Card Sleeves").
+        /// </summary>
+        private static string TryCustomizeAccessory(GameObject go)
+        {
+            try
+            {
+                string n = go.name;
+                bool sleeve = n.StartsWith("SleeveBase");
+                bool mat = n.StartsWith("MatBase");
+                if (!sleeve && !mat)
+                {
+                    if (n != "Collection") return null;
+                    var area = go.transform.parent;
+                    var title = area?.Find("Viewport/LabelFrame/Label")?.GetComponent<Text>();
+                    string section = ActiveText(title);
+                    return section != null ? Loc.Get("custom_show_list", section) : null;
+                }
+                if (go.GetComponentInParent<Il2CppYgomGame.Menu.CustomizeViewController>() == null)
+                    return null;
+
+                string texName = sleeve
+                    ? go.GetComponent<RawImage>()?.texture?.name
+                    : go.GetComponent<Image>()?.sprite?.name;
+                string name = null;
+                if (int.TryParse(texName, out int iid) && iid > 0)
+                {
+                    try { name = Il2CppYgomGame.Utility.ItemUtil.GetName(iid); } catch { }
+                }
+                if (string.IsNullOrWhiteSpace(name))
+                    name = Loc.Get(sleeve ? "custom_sleeve" : "custom_mat");
+
+                var parts = new List<string> { StripRichText(name).Trim() };
+                var newTag = go.transform.Find("NewTag");
+                if (newTag != null && newTag.gameObject.activeInHierarchy) parts.Add(Loc.Get("recipe_new"));
+                var select = go.transform.Find("SelectBase(Clone)");
+                if (select != null && select.gameObject.activeInHierarchy) parts.Add(Loc.Get("custom_selected"));
+                return string.Join(", ", parts);
+            }
+            catch { return null; }
+        }
+
+        /// <summary>
+        /// Picture-only world banners (Scene Album's world select): the button
+        /// holds a GUI_T_GateLogo_sNNN image where NNN is the CharaUtil.SeriesID
+        /// (1 = DM, 2 = GX, 3 = 5D's, 4 = DSOD …). Named through the game's
+        /// SeriesIDExtend.GetDisplayName. Only for buttons without own text.
+        /// </summary>
+        private static string TrySeriesLogoButton(GameObject go)
+        {
+            try
+            {
+                if (go.GetComponent<Selectable>() == null) return null;
+                foreach (var t in go.GetComponentsInChildren<Text>(false))
+                    if (!string.IsNullOrWhiteSpace(t.text)) return null;
+
+                foreach (var img in go.GetComponentsInChildren<Image>(false))
+                {
+                    string s = img.sprite?.name;
+                    if (s == null || !s.StartsWith("GUI_T_GateLogo_s")) continue;
+                    if (!int.TryParse(s.Substring("GUI_T_GateLogo_s".Length), out int id) || id <= 0)
+                        continue;
+                    string name = null;
+                    try
+                    {
+                        name = Il2CppYgomGame.Utility.SeriesIDExtend.GetDisplayName(
+                            (Il2CppYgomGame.Utility.CharaUtil.SeriesID)id);
+                    }
+                    catch { }
+                    name = StripRichText(name)?.Trim();
+                    // GetDisplayName gives the code ("DM", "DSOD")
+                    name = string.IsNullOrEmpty(name)
+                        ? Loc.Get("series_unknown", id) : HomeHandler.FriendlySeriesName(name);
+                    if (IsWorldSwitchButton(go.transform))
+                        return Loc.Get("series_switch_button", name);
+                    // Gate world picker entries carry the logo too
+                    return name + PullDownCheckSuffix(go);
+                }
+                return null;
+            }
+            catch { return null; }
+        }
+
+        /// <summary>
+        /// Whether the logo belongs to a button that switches worlds (map
+        /// footer, character screen) rather than to an entry of a list. The
+        /// button only shows the logo of the current world.
+        /// </summary>
+        private static bool IsWorldSwitchButton(Transform logo)
+        {
+            const int maxDepth = 3;
+            for (int depth = 0; logo != null && depth < maxDepth; depth++, logo = logo.parent)
+                if (logo.name == "SeriesButton" || logo.name == "ChangeSeries") return true;
+            return false;
+        }
+
+        /// <summary>
+        /// KC Report rows: the button holds "Report No. 76" + title; the
+        /// SPEED / RUSH badge is an image beside it (GUI_T_RuleIcon1_1 =
+        /// Speed, GUI_T_RuleIcon1_2 = Rush). Reads all of the row's text plus
+        /// the format.
+        /// </summary>
+        private static string TryRuleBadgeRow(GameObject go)
+        {
+            try
+            {
+                if (go.GetComponent<Selectable>() == null) return null;
+                var parent = go.transform.parent;
+                if (parent == null) return null;
+                string rule = null;
+                for (int i = 0; i < parent.childCount && rule == null; i++)
+                {
+                    var c = parent.GetChild(i);
+                    if (c == go.transform || !c.gameObject.activeInHierarchy) continue;
+                    foreach (var img in c.GetComponentsInChildren<Image>(false))
+                    {
+                        string n = img.sprite?.name;
+                        if (n == "GUI_T_RuleIcon1_1") { rule = Loc.Get("skill_tag_speed"); break; }
+                        if (n == "GUI_T_RuleIcon1_2") { rule = Loc.Get("skill_tag_rush"); break; }
+                    }
+                }
+                if (rule == null) return null;
+
+                var parts = new List<string>();
+                foreach (var t in go.GetComponentsInChildren<Text>(false))
+                {
+                    string line = StripRichText(t.text)?.Trim();
+                    if (!string.IsNullOrEmpty(line)) parts.Add(Regex.Replace(line, @"\s+", " "));
+                }
+                if (parts.Count == 0) return null;
+                parts.Add(rule);
+                return string.Join(", ", parts);
+            }
+            catch { return null; }
+        }
+
+        /// <summary>
+        /// Scene Album scene rows: an icon-only play button (GUI_T_ComSeekIcon1)
+        /// beside the scene name ("Link", "Pre-Duel"), grouped under a
+        /// character heading (text on a GUI_T_MenuUseInfoBase2 plate) that is
+        /// a previous sibling of the rows' container. A GUI_T_ComIcon5 icon in
+        /// the row marks a voiced scene. Reads "Joey Wheeler, Link, voiced, play".
+        /// </summary>
+        private static string TryScenePlayButton(GameObject go)
+        {
+            try
+            {
+                if (go.GetComponent<Il2CppYgomSystem.Htjson.ButtonWidget>() == null) return null;
+                if (TryChildUnityText(go) != null) return null;
+                bool playIcon = false;
+                foreach (var img in go.GetComponentsInChildren<Image>(false))
+                    if (img.sprite != null && img.sprite.name == "GUI_T_ComSeekIcon1") { playIcon = true; break; }
+                if (!playIcon) return null;
+
+                var row = go.transform.parent;
+                if (row == null) return null;
+                string scene = null;
+                bool voiced = false;
+                for (int i = 0; i < row.childCount; i++)
+                {
+                    var c = row.GetChild(i);
+                    if (c == go.transform || !c.gameObject.activeInHierarchy) continue;
+                    var img = c.GetComponent<Image>();
+                    if (img?.sprite != null && img.sprite.name == "GUI_T_ComIcon5") voiced = true;
+                    if (scene == null) scene = ActiveText(c.GetComponentInChildren<Text>(false));
+                }
+                if (scene == null) return null;
+
+                // Character heading: nearest previous sibling of the rows'
+                // container that carries a GUI_T_MenuUseInfoBase2 plate.
+                string heading = null;
+                var container = row.parent;
+                var groupParent = container?.parent;
+                if (groupParent != null)
+                {
+                    for (int i = container.GetSiblingIndex() - 1; i >= 0 && heading == null; i--)
+                    {
+                        var sib = groupParent.GetChild(i);
+                        if (!sib.gameObject.activeInHierarchy) continue;
+                        foreach (var img in sib.GetComponentsInChildren<Image>(false))
+                        {
+                            if (img.sprite == null || img.sprite.name != "GUI_T_MenuUseInfoBase2") continue;
+                            heading = ActiveText(img.GetComponentInChildren<Text>(false));
+                            break;
+                        }
+                    }
+                }
+
+                var parts = new List<string>();
+                if (heading != null) parts.Add(heading);
+                parts.Add(Regex.Replace(scene, @"\s+", " "));
+                if (voiced) parts.Add(Loc.Get("album_voiced"));
+                parts.Add(Loc.Get("album_play"));
+                return string.Join(", ", parts);
+            }
+            catch { return null; }
+        }
+
+        /// <summary>
+        /// Scene Album scene entries (Htjson page "Album", one button per
+        /// scene): the button holds a gold price "10000/9931" (price / your
+        /// gold, %locknum% / %gold%) before the title, so the first-text rule
+        /// read only the numbers. The "Event" / "Duel World" tag sits beside
+        /// the button. Reads: title, tag, then locked + price when the lock
+        /// icon shows.
+        /// </summary>
+        private static string TryAlbumScene(GameObject go)
+        {
+            try
+            {
+                if (go.GetComponent<Selectable>() == null) return null;
+                if (go.GetComponent<Il2CppYgomSystem.Htjson.HtjsonNode>() == null) return null;
+                string price = NearestReplaceParam(go, "%locknum%");
+                if (price == null) return null;
+
+                var titles = new List<string>();
+                foreach (var t in go.GetComponentsInChildren<Text>(false))
+                {
+                    string line = StripRichText(t.text)?.Trim();
+                    if (string.IsNullOrEmpty(line)) continue;
+                    if (Regex.IsMatch(line, @"^\d+\s*/\s*\d+$")) continue;
+                    titles.Add(Regex.Replace(line, @"\s+", " "));
+                }
+
+                bool locked = false;
+                foreach (var img in go.GetComponentsInChildren<Image>(false))
+                    if (img.sprite != null && img.sprite.name == "GUI_DeckSelect_Lock") { locked = true; break; }
+
+                // Category tag: a text under a GUI_Customaize_SelectTitle_BG3
+                // plate in the entry, outside the button itself.
+                string tag = null;
+                var cur = go.transform.parent;
+                for (int d = 0; d < 3 && cur != null && tag == null; d++, cur = cur.parent)
+                {
+                    foreach (var img in cur.GetComponentsInChildren<Image>(false))
+                    {
+                        if (img.sprite == null || img.sprite.name != "GUI_Customaize_SelectTitle_BG3") continue;
+                        if (img.transform.IsChildOf(go.transform)) continue;
+                        tag = ActiveText(img.GetComponentInChildren<Text>(false));
+                        if (tag != null) break;
+                    }
+                }
+
+                var parts = new List<string>();
+                if (titles.Count > 0) parts.Add(string.Join(" ", titles));
+                if (tag != null) parts.Add(tag);
+                if (locked)
+                {
+                    parts.Add(Loc.Get("deck_tag_locked"));
+                    string gold = NearestReplaceParam(go, "%gold%");
+                    parts.Add(Loc.Get("album_unlock_price", price, gold ?? "?"));
+                }
+                return parts.Count > 0 ? string.Join(", ", parts) : null;
+            }
+            catch { return null; }
+        }
+
+        /// <summary>
+        /// The Speed / Rush format switch (Popularity Ranking and other
+        /// Htjson pages): an empty-label button whose sprite
+        /// GUI_T_ComRuleButton_N names the shown format (1 Speed, 2 Rush).
+        /// </summary>
+        private static string TryRuleButton(GameObject go)
+        {
+            try
+            {
+                string sprite = go.GetComponent<Image>()?.sprite?.name;
+                if (sprite == null || !sprite.StartsWith("GUI_T_ComRuleButton_")) return null;
+                string rule = sprite.EndsWith("_2") ? Loc.Get("skill_tag_rush") : Loc.Get("skill_tag_speed");
+                return Loc.Get("label_rule_switch", rule);
+            }
+            catch { return null; }
+        }
+
+        /// <summary>
+        /// Value of an HtjsonNode replaceParam key on the GO or its nearest
+        /// ancestors (up to 4 levels).
+        /// </summary>
+        private static string NearestReplaceParam(GameObject go, string key)
+        {
+            var t = go.transform;
+            for (int depth = 0; t != null && depth < 5; depth++, t = t.parent)
+            {
+                var node = t.GetComponent<Il2CppYgomSystem.Htjson.HtjsonNode>();
+                var dict = node?.replaceParam;
+                Il2CppSystem.Object val;
+                if (dict != null && dict.TryGetValue(key, out val) && val != null)
+                    return val.ToString();
+            }
+            return null;
+        }
+
+        /// <summary>Active text of a named descendant, or null.</summary>
+        private static string FindChildText(GameObject go, string childName)
+        {
+            foreach (var text in go.GetComponentsInChildren<Text>(false))
+            {
+                if (text != null && text.gameObject.name == childName)
+                    return ActiveText(text);
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Short text shown beside a card in its Htjson container, e.g.
+        /// "Rank: 1" on Popularity Ranking: an active Text that is a direct
+        /// child of one of the card's first three ancestors and sits outside
+        /// the card itself.
+        /// </summary>
+        private static string CardCaption(GameObject card, string cardName)
+        {
+            var t = card.transform.parent;
+            for (int depth = 0; t != null && depth < 3; depth++, t = t.parent)
+            {
+                for (int i = 0; i < t.childCount; i++)
+                {
+                    var child = t.GetChild(i);
+                    if (card.transform.IsChildOf(child)) continue;
+                    var text = ActiveText(child.GetComponent<Text>());
+                    // KC Report rows wrap the rank ("2nd") in a div.
+                    if (text == null && child.name == "div" && child.childCount == 1)
+                        text = ActiveText(child.GetChild(0).GetComponent<Text>());
+                    if (text == null || text.Length > 24) continue;
+                    // The card's own name printed beside it is not a caption.
+                    if (cardName != null && text.Trim() == cardName.Trim()) continue;
+                    return text;
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Duel Studio menu banners (ListMenuBanner) show their title only as
+        /// logo art, and the server list ($.CardCenter.list) carries just an
+        /// id + url. Name them from the banner id; append the limited-time
+        /// term text when the banner shows one.
+        /// </summary>
+        private static string TryListMenuBanner(GameObject go)
+        {
+            try
+            {
+                var banner = go.GetComponent<Il2CppYgomGame.Menu.ListMenuBanner>();
+                if (banner == null) return null;
+
+                int id = banner.BannerID;
+                string key = "studio_banner_" + id;
+                string name = Loc.Has(key) ? Loc.Get(key) : Loc.Get("studio_banner_unknown", id);
+
+                string term = banner.TermText != null && banner.TermText.activeInHierarchy
+                    ? ActiveText(banner.TermText.GetComponent<Text>())
+                    : null;
+                return string.IsNullOrWhiteSpace(term) ? name : $"{name}, {term.Trim()}";
+            }
+            catch { return null; }
+        }
+
+        /// <summary>
+        /// Label for the page arrows of an Htjson SeekWidget (gift box pages,
+        /// logs): direction plus the current "page/total" text.
+        /// </summary>
+        private static string TrySeekButton(GameObject go)
+        {
+            try
+            {
+                var parent = go.transform.parent;
+                if (parent == null) return null;
+                var seek = parent.GetComponent<Il2CppYgomGame.Htjson.SeekWidget>();
+                if (seek == null) return null;
+
+                string key = go.name switch
+                {
+                    "LLButton" => "seek_first",
+                    "LButton" => "seek_previous",
+                    "RButton" => "seek_next",
+                    "RRButton" => "seek_last",
+                    _ => null
+                };
+                if (key == null) return null;
+
+                string direction = Loc.Get(key);
+                string page = ActiveText(seek.label);
+                if (page != null)
+                {
+                    var m = Regex.Match(page, @"^\s*(\d+)\s*/\s*(\d+)\s*$");
+                    if (m.Success)
+                        return Loc.Get("seek_with_page", direction,
+                            Loc.Get("seek_page", m.Groups[1].Value, m.Groups[2].Value));
+                }
+                return direction;
+            }
+            catch { return null; }
+        }
+
+        /// <summary>
+        /// Page arrows of an Htjson pager without a SeekWidget (Duel Column
+        /// articles): two icon-only "btn"s (GUI_T_ComSeekIcon image) around a
+        /// "1/17" counter. Direction comes from the side of the counter the
+        /// button sits on. Without this the next arrow borrows the counter as
+        /// its label and the user can't tell it turns the page.
+        /// </summary>
+        private static string TryPagerArrow(GameObject go)
+        {
+            try
+            {
+                if (go.GetComponent<Il2CppYgomSystem.Htjson.ButtonWidget>() == null) return null;
+                if (TryChildUnityText(go) != null) return null;
+                bool seekIcon = false;
+                foreach (var img in go.GetComponentsInChildren<Image>(false))
+                    if (img.sprite != null && img.sprite.name.StartsWith("GUI_T_ComSeekIcon")) { seekIcon = true; break; }
+                if (!seekIcon) return null;
+
+                var parent = go.transform.parent;
+                if (parent == null) return null;
+                int self = go.transform.GetSiblingIndex();
+                for (int i = 0; i < parent.childCount; i++)
+                {
+                    var sib = parent.GetChild(i);
+                    if (sib == go.transform || !sib.gameObject.activeInHierarchy) continue;
+                    foreach (var t in sib.GetComponentsInChildren<Text>(false))
+                    {
+                        var m = Regex.Match(StripRichText(t.text) ?? "", @"^\s*(\d+)\s*/\s*(\d+)\s*$");
+                        if (!m.Success) continue;
+                        string direction = Loc.Get(self < i ? "seek_previous" : "seek_next");
+                        return Loc.Get("seek_with_page", direction,
+                            Loc.Get("seek_page", m.Groups[1].Value, m.Groups[2].Value));
+                    }
+                }
+                return null;
+            }
+            catch { return null; }
+        }
+
+        /// <summary>
+        /// The round "i" details button (sprite GUI_T_ComButton49*) carries no
+        /// text; without this it inherits the neighbouring entry's label and
+        /// reads as a duplicate of it (shop pack rows).
+        /// </summary>
+        private static string TryInfoIconButton(GameObject go)
+        {
+            try
+            {
+                var image = go.GetComponent<Image>();
+                string sprite = image?.sprite?.name;
+                if (sprite == null || !sprite.StartsWith("GUI_T_ComButton49")) return null;
+                if (TryChildUnityText(go) != null) return null;
+                return Loc.Get("label_info_button");
+            }
+            catch { return null; }
+        }
+
+        /// <summary>
+        /// An "img" / "div" button sitting directly on an Htjson page root
+        /// with no text of its own is the page-wide tap target that advances
+        /// it (campaign banner pages, bonus-stamp NEXT).
+        /// </summary>
+        private static string TryPageTapTarget(GameObject go)
+        {
+            try
+            {
+                if (go.name != "img" && go.name != "div") return null;
+                var parent = go.transform.parent;
+                if (parent == null) return null;
+                if (parent.GetComponent<Il2CppYgomGame.Htjson.HtjsonPageViewController>() == null) return null;
+                if (TryChildUnityText(go) != null || TryChildYgomTextAccessors(go) != null) return null;
+                return Loc.Get("label_page_continue");
+            }
+            catch { return null; }
+        }
+
+        /// <summary>Stripped text of an active Text component, or null.</summary>
+        private static string ActiveText(Text text)
+        {
+            if (text == null || !text.gameObject.activeInHierarchy) return null;
+            string s = StripRichText(text.text)?.Trim();
+            return string.IsNullOrEmpty(s) ? null : s;
+        }
+
         private static string TryButtonSetSiblingText(GameObject go)
         {
             try
@@ -1125,6 +2172,48 @@ namespace DuelLinksAccess
         }
 
         /// <summary>
+        /// Deck panel on the pre-duel and character screens. It holds one
+        /// entry per deck slot and shows only the selected one, so the first
+        /// text found can belong to another deck. The panel and the icon on
+        /// it get the same label; the scan then keeps just one of them.
+        /// </summary>
+        private static string TryHomeDeckPanel(GameObject go)
+        {
+            try
+            {
+                var panel = go.GetComponentInParent<Il2CppYgomGame.Menu.HomeDeckPanel>();
+                if (panel == null) return null;
+                if (go != panel.gameObject && go.name != "DeckIconBg") return null;
+
+                var entries = panel.entrys;
+                int index = panel.crntDeckIndex;
+                if (entries == null || index < 0 || index >= entries.Length
+                    || entries[index] == null)
+                    return Loc.Get("deck_panel_empty");
+
+                string name = null, skill = null;
+                bool warning = false;
+                foreach (var t in entries[index].GetComponentsInChildren<Transform>(false))
+                {
+                    if (t.name == "DeckName") name = StripRichText(t.GetComponent<Text>()?.text)?.Trim();
+                    else if (t.name == "SkillName") skill = StripRichText(t.GetComponent<Text>()?.text)?.Trim();
+                    else if (t.name == "WarningIcon") warning = true;
+                }
+                if (string.IsNullOrEmpty(name)) return Loc.Get("deck_panel_empty");
+
+                string label = string.IsNullOrEmpty(skill)
+                    ? Loc.Get("deck_panel", name) : Loc.Get("deck_panel_skill", name, skill);
+                return warning ? label + ", " + Loc.Get("deck_panel_warning") : label;
+            }
+            catch (System.Exception ex)
+            {
+                DebugLogger.Log(LogCategory.Handler, "LabelExtract",
+                    $"Deck panel error: {ex.Message}");
+                return null;
+            }
+        }
+
+        /// <summary>
         /// Identifies BG buttons within the ShortCutPanel by matching against
         /// the panel's Buttons dictionary. These character-style buttons are
         /// image-only and need their key looked up for a readable label.
@@ -1220,39 +2309,39 @@ namespace DuelLinksAccess
         }
 
         /// <summary>
-        /// Identifies Duel Trials quiz banners (Banner1/2/3) by reading
-        /// the resource type from ClientWork data. These are image-only
-        /// elements with no text — the data lives in DuelChallenge.top.data.list.
+        /// Duel Trials mode banners (Banner1/2/3): image-only buttons whose
+        /// title art is GUI_T_ModeSelect_QuizTitle<id>. Label from the id,
+        /// plus the red badge count when shown ("Duel Quizzes, 11 new").
         /// </summary>
         private static string TryDuelTrialsBanner(GameObject go)
         {
-            if (GameStateTracker.CurrentScreen != GameScreen.DuelTrials)
-                return null;
-
-            // Match BannerN pattern
-            string name = go.name;
-            if (!name.StartsWith("Banner")) return null;
-            string numStr = name.Substring("Banner".Length);
-            if (!int.TryParse(numStr, out int bannerNum) || bannerNum < 1)
-                return null;
-
-            // Try to get resource type from ClientWork
-            try
+            if (!go.name.StartsWith("Banner")) return null;
+            const string prefix = "GUI_T_ModeSelect_QuizTitle";
+            string id = null;
+            foreach (var img in go.GetComponentsInChildren<Image>(false))
             {
-                string dataPath = $"DuelChallenge.top.data.list.{bannerNum}.data";
-                string resource = Il2CppYgomSystem.Utility.ClientWork
-                    .getStringByJsonPath(dataPath + ".resource", "");
-                if (!string.IsNullOrEmpty(resource) && resource == "Quiz")
-                    return Loc.Get("duel_trials_quiz", bannerNum);
-
-                // Non-Quiz resource: use resource name + number
-                if (!string.IsNullOrEmpty(resource))
-                    return $"{resource} {bannerNum}";
+                string sprite = img?.sprite?.name;
+                if (sprite != null && sprite.StartsWith(prefix))
+                {
+                    id = sprite.Substring(prefix.Length);
+                    break;
+                }
             }
-            catch { }
+            if (id == null) return null;
 
-            // Fallback: generic quiz label
-            return Loc.Get("duel_trials_quiz", bannerNum);
+            string key = "duel_trials_banner_" + id;
+            string label = Loc.Has(key)
+                ? Loc.Get(key)
+                : Loc.Get("duel_trials_banner_unknown", id);
+
+            // Red badge: an active "badge" image with a number label
+            foreach (var t in go.GetComponentsInChildren<Text>(false))
+            {
+                if (t?.transform.parent == null || t.transform.parent.name != "badge") continue;
+                string n = StripRichText(t.text)?.Trim();
+                if (!string.IsNullOrEmpty(n)) label = Loc.Get("duel_trials_banner_badge", label, n);
+            }
+            return label;
         }
 
         #endregion

@@ -89,7 +89,7 @@ namespace DuelLinksAccess
         private const int LocateEMZLeft = 5;
         private const int LocateEMZRight = 6;
         private const int LocateFieldSpell = 12;  // Confirmed via field scan (cardId=4341 at loc=12)
-        private const int LocateBanished = 17;    // Placeholder
+        private const int LocateBanished = 17;
 
         // Monster zone locates ordered by the engine's auto-placement sequence
         // for Speed Duel: first Normal Summon lands at loc=2, second at loc=3,
@@ -253,6 +253,9 @@ namespace DuelLinksAccess
 
         // EmotionalList state (chain, graveyard pick, discard, deck search, etc.)
         private readonly EmotionalListState _emotionalList = new();
+
+        // Action buttons offered for a picked card in a command-style list when there is more than one (e.g. Summon and Set).
+        private readonly List<Il2CppYgomGame.Duel.DuelCommandButton> _listCommands = new();
         // Wall-clock deadline (Time.unscaledTime) after which _emotionalList.IsHandled
         // is force-cleared on the next CheckForEmotionalList. Without this,
         // sequential pickers (XYZ second material; pick-N tributes) get
@@ -343,6 +346,7 @@ namespace DuelLinksAccess
             _inCardSelect = false;
             _selectLocations.Clear();
             _emotionalList.Reset();
+            _listCommands.Clear();
             CancelActionMenu();
         }
 
@@ -435,9 +439,17 @@ namespace DuelLinksAccess
                 int myGr = DuelState.GetCardCount(PlayerMe, LocateGrave);
                 DuelState.CountFieldCards(PlayerOpp, out int oppMon, out int oppSp);
                 int oppGr = DuelState.GetCardCount(PlayerOpp, LocateGrave);
+                int oppHand = DuelState.GetCardCount(PlayerOpp, LocateHand);
+                int myBanished = DuelState.GetCardCount(PlayerMe, LocateBanished);
+                int oppBanished = DuelState.GetCardCount(PlayerOpp, LocateBanished);
 
-                return Loc.Get("duel_field_summary",
-                    hand, myMon, mySp, myGr, oppMon, oppSp, oppGr);
+                string summary = Loc.Get("duel_field_summary",
+                    hand, myMon, mySp, myGr, oppMon, oppSp, oppGr, oppHand);
+                // Most duels never banish anything
+                if (myBanished + oppBanished > 0)
+                    summary += " " + Loc.Get("duel_field_summary_banished",
+                        myBanished, oppBanished);
+                return summary;
             }
             catch (Exception ex)
             {
@@ -1076,7 +1088,9 @@ namespace DuelLinksAccess
                 bool isExtra = _currentZone == Zone.MyExtra || _currentZone == Zone.OppExtra;
                 bool isEMZ = _currentZone == Zone.ExtraMonster;
                 // Hand and Extra Deck share read semantics: no face, Content-DB stats.
-                bool isContentView = isHand || isExtra;
+                bool isPile = _currentZone is Zone.MyGrave or Zone.OppGrave
+                    or Zone.MyBanished or Zone.OppBanished;
+                bool isContentView = isHand || isExtra || isPile;
                 bool isMyCard = player == PlayerMe;
                 bool isFieldCard = IsFieldSlotZone(_currentZone);
 
@@ -1140,7 +1154,13 @@ namespace DuelLinksAccess
                 }
                 else
                 {
-                    // Hand / Extra Deck cards: level + ATK/DEF for monsters
+                    if (isPile && !card.IsFaceUp)
+                    {
+                        parts.Add(Loc.Get("duel_face_down"));
+                        if (!isMyCard) cardName = Loc.Get("duel_face_down_card");
+                    }
+
+                    // Printed level + ATK/DEF for monsters
                     string stats = GetHandCardStats(cardDbId);
                     if (stats != null)
                         parts.Add(stats);
@@ -1173,7 +1193,7 @@ namespace DuelLinksAccess
                             var kind = content.GetKind(mrk);
 
                             // Show card type (spell/trap with icon, or monster kind)
-                            string kindText = content.GetKindText(kind);
+                            string kindText = CardFormatter.KindText(content, kind);
                             if (kind == Il2CppYgomGame.Card.Content.Kind.Magic
                                 || kind == Il2CppYgomGame.Card.Content.Kind.Trap)
                             {
@@ -2011,7 +2031,7 @@ namespace DuelLinksAccess
                     }
                 }
 
-                ScreenReader.Say(Loc.Get("duel_direct_attack"));
+                // The BattleAttack event announces "X attacks directly"
             }
             else
             {
@@ -2275,6 +2295,9 @@ namespace DuelLinksAccess
             _emotionalList.IsActive = true;
             _emotionalList.Index = 0;
             _emotionalList.ViewOnly = viewOnly;
+            _emotionalList.CommandPending = false;
+            _listCommands.Clear();
+            _emotionalList.CommandIndex = 0;
 
             var items = emoList.itemList;
             _emotionalList.Count = items?.Count ?? 0;
@@ -2331,10 +2354,12 @@ namespace DuelLinksAccess
             else
                 prompt = Loc.Get("duel_emo_list_single", _emotionalList.Count);
 
-            ScreenReader.Say(prompt);
+            // The list opened on its own, usually because of the event that
+            // is being read right now: queue the prompt and the first card.
+            ScreenReader.SayQueued(prompt);
 
             if (_emotionalList.Count > 0)
-                ReadEmotionalListCard(0);
+                ReadEmotionalListCard(0, queued: true);
         }
 
         private bool ProcessEmotionalListInput()
@@ -2363,13 +2388,30 @@ namespace DuelLinksAccess
                     return false;
                 }
 
-                _emotionalList.Count = emoList.itemList?.Count ?? 0;
+                int count = emoList.itemList?.Count ?? 0;
+                if (count != _emotionalList.Count)
+                {
+                    // A new search while declaring a card name
+                    _emotionalList.Count = count;
+                    _emotionalList.Index = 0;
+                    ScreenReader.SayQueued(Loc.Get("duel_emo_list_changed", count));
+                    if (count > 0) ReadEmotionalListCard(0, queued: true);
+                }
             }
             catch
             {
                 _emotionalList.IsActive = false;
                 return false;
             }
+
+            // Command list: card picked, waiting a few frames for its action
+            // buttons. Swallow input so Enter can't double-commit.
+            if (_emotionalList.CommandPending)
+                return true;
+            // Command list with several actions (e.g. Summon / Set): the user
+            // is choosing the action, not the card.
+            if (_listCommands.Count > 0)
+                return ProcessListCommandInput();
 
             if (InputManager.TryConsumeKeyDownOrRepeat(KeyCode.LeftArrow))
             {
@@ -2474,7 +2516,8 @@ namespace DuelLinksAccess
             }
         }
 
-        private void ReadEmotionalListCard(int index, bool verbose = false)
+        private void ReadEmotionalListCard(
+            int index, bool verbose = false, bool queued = false)
         {
             if (index < 0 || index >= _emotionalList.Count) return;
 
@@ -2491,7 +2534,7 @@ namespace DuelLinksAccess
                 if (item == null)
                 {
                     ScreenReader.Say(Loc.Get("duel_card_select_item",
-                        index + 1, _emotionalList.Count, Loc.Get("duel_unknown_card")));
+                        index + 1, _emotionalList.Count, Loc.Get("duel_unknown_card")), interrupt: !queued);
                     return;
                 }
 
@@ -2564,14 +2607,14 @@ namespace DuelLinksAccess
                     info = Loc.Get("duel_unknown_card");
 
                 ScreenReader.Say(Loc.Get("duel_card_select_item",
-                    index + 1, _emotionalList.Count, info));
+                    index + 1, _emotionalList.Count, info), interrupt: !queued);
             }
             catch (Exception ex)
             {
                 DebugLogger.Log(LogCategory.Game, "FieldNav",
                     $"ReadEmotionalListCard error: {ex.Message}");
                 ScreenReader.Say(Loc.Get("duel_card_select_item",
-                    index + 1, _emotionalList.Count, Loc.Get("duel_unknown_card")));
+                    index + 1, _emotionalList.Count, Loc.Get("duel_unknown_card")), interrupt: !queued);
             }
         }
 
@@ -2872,6 +2915,18 @@ namespace DuelLinksAccess
                 try { selectMax = emoList.selectMaxNum; } catch { }
                 try { selectMin = emoList.selectMinNum; } catch { }
 
+                // Command-style lists (ListType Summon/Attack/Chain/Timing, e.g.
+                // Antialien's "Normal Summon 1 Cyberse monster") commit through
+                // an action button (Summon / Set / Activate) via
+                // OnClickCommand. OnClickCard + OnDecide does NOT answer them:
+                // the engine re-asks the same list until its timer auto-picks
+                // (2026-12-06 log, Antialien → Comandante del Lanzamiento).
+                if (selectMax <= 1 && IsCommandList(emoList))
+                {
+                    MelonCoroutines.Start(CommitCommandListCard(_emotionalList.Index));
+                    return;
+                }
+
                 if (selectMax > 1)
                 {
                     int selectedCount = 0;
@@ -3021,6 +3076,237 @@ namespace DuelLinksAccess
             return Loc.Get("duel_unknown_card");
         }
 
+        /// <summary>Frames to wait for a command list's action buttons after picking a card.</summary>
+        private const int ListCommandWaitFrames = 10;
+
+        /// <summary>
+        /// True when the list commits through action buttons rather than the
+        /// decide button. Uses the game's own EmotionalList.CmdMask table;
+        /// falls back to the list types observed to need it.
+        /// </summary>
+        private static bool IsCommandList(Il2CppYgomGame.Duel.EmotionalList emoList)
+        {
+            var type = emoList.listType;
+            try
+            {
+                var masks = Il2CppYgomGame.Duel.EmotionalList.CmdMask;
+                if (masks != null && masks.ContainsKey(type))
+                {
+                    uint mask = masks[type];
+                    DebugLogger.Log(LogCategory.Game, "FieldNav",
+                        $"IsCommandList: listType={type} CmdMask=0x{mask:X}");
+                    return mask != 0;
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log(LogCategory.Game, "FieldNav",
+                    $"IsCommandList: CmdMask read failed ({ex.Message}) — using fallback");
+            }
+            return type == Il2CppYgomGame.Duel.EmotionalList.ListType.Summon;
+        }
+
+        /// <summary>Returns the list's currently visible action buttons.</summary>
+        private static List<Il2CppYgomGame.Duel.DuelCommandButton> GetActiveListCommands(
+            Il2CppYgomGame.Duel.EmotionalList emoList)
+        {
+            var result = new List<Il2CppYgomGame.Duel.DuelCommandButton>();
+            var buttons = emoList?.actionButtons;
+            if (buttons == null) return result;
+            for (int i = 0; i < buttons.Length; i++)
+            {
+                var btn = buttons[i];
+                if (btn == null || btn.gameObject == null || !btn.gameObject.activeInHierarchy)
+                    continue;
+                result.Add(btn);
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// Coroutine: picks the card in a command-style list, waits for the
+        /// game to show its action buttons, then runs the single action or
+        /// lets the user choose between several. Falls back to OnDecide when
+        /// no button ever appears.
+        /// </summary>
+        private IEnumerator CommitCommandListCard(int index)
+        {
+            _emotionalList.CommandPending = true;
+            var emoList = Il2CppYgomGame.Duel.EmotionalList.Instance;
+            if (emoList == null)
+            {
+                _emotionalList.CommandPending = false;
+                _emotionalList.IsActive = false;
+                DebugLogger.Log(LogCategory.Game, "FieldNav", "CommitCommandListCard: list gone");
+                ScreenReader.Say(Loc.Get("duel_action_error"));
+                yield break;
+            }
+
+            string pickedName = GetEmoCardName(index);
+
+            // Buttons may already show if the game pre-selected the card. If not,
+            // highlight it (non-toggling) first, and only tap it if that wasn't
+            // enough — tapping an already-selected card could deselect it.
+            var buttons = GetActiveListCommands(emoList);
+            for (int step = 0; step < 2 && buttons.Count == 0; step++)
+            {
+                try
+                {
+                    if (step == 0)
+                    {
+                        DebugLogger.Log(LogCategory.Game, "FieldNav",
+                            $"Command list: SelectIndex({index}, true)");
+                        emoList.SelectIndex(index, true);
+                    }
+                    else
+                    {
+                        var cards = emoList.cardList;
+                        if (cards != null && index < cards.Count)
+                        {
+                            DebugLogger.Log(LogCategory.Game, "FieldNav",
+                                $"Command list: OnClickCard(cardList[{index}])");
+                            emoList.OnClickCard(cards[index]);
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    DebugLogger.Log(LogCategory.Game, "FieldNav",
+                        $"Command list select step {step} error: {ex.Message}");
+                }
+
+                for (int f = 0; f < ListCommandWaitFrames && buttons.Count == 0; f++)
+                {
+                    yield return null;
+                    emoList = Il2CppYgomGame.Duel.EmotionalList.Instance;
+                    buttons = GetActiveListCommands(emoList);
+                }
+            }
+
+            _emotionalList.CommandPending = false;
+
+            if (buttons.Count == 0)
+            {
+                DebugLogger.Log(LogCategory.Game, "FieldNav",
+                    "Command list: no action button appeared — falling back to OnDecide");
+                try { emoList?.OnDecide(); }
+                catch (Exception ex)
+                {
+                    DebugLogger.Log(LogCategory.Game, "FieldNav",
+                        $"Command list OnDecide error: {ex.Message}");
+                }
+                ScreenReader.Say(Loc.Get("duel_card_picked", pickedName));
+                _emotionalList.IsActive = false;
+                _emotionalList.MarkHandled(UnityEngine.Time.unscaledTime, EmoListHandledTimeout);
+                yield break;
+            }
+
+            if (buttons.Count == 1)
+            {
+                ExecuteListCommand(buttons[0], pickedName);
+                yield break;
+            }
+
+            _listCommands.Clear();
+            _listCommands.AddRange(buttons);
+            _emotionalList.CommandIndex = 0;
+            ScreenReader.Say(Loc.Get("duel_emo_list_choose_action", pickedName));
+            AnnounceListCommand(queue: true);
+        }
+
+        /// <summary>Input while choosing between several actions for the picked list card.</summary>
+        private bool ProcessListCommandInput()
+        {
+            int count = _listCommands.Count;
+            if (InputManager.TryConsumeKeyDownOrRepeat(KeyCode.UpArrow)
+                || InputManager.TryConsumeKeyDownOrRepeat(KeyCode.LeftArrow))
+            {
+                _emotionalList.CommandIndex = (_emotionalList.CommandIndex - 1 + count) % count;
+                AnnounceListCommand();
+                return true;
+            }
+            if (InputManager.TryConsumeKeyDownOrRepeat(KeyCode.DownArrow)
+                || InputManager.TryConsumeKeyDownOrRepeat(KeyCode.RightArrow))
+            {
+                _emotionalList.CommandIndex = (_emotionalList.CommandIndex + 1) % count;
+                AnnounceListCommand();
+                return true;
+            }
+            if (InputManager.TryConsumeKeyDown(KeyCode.Return))
+            {
+                var btn = _listCommands[_emotionalList.CommandIndex];
+                ExecuteListCommand(btn, GetEmoCardName(_emotionalList.Index));
+                return true;
+            }
+            if (InputManager.TryConsumeKeyDown(KeyCode.Escape))
+            {
+                _listCommands.Clear();
+                _emotionalList.CommandIndex = 0;
+                ScreenReader.Say(Loc.Get("duel_emo_list_back_to_cards"));
+                ReadEmotionalListCard(_emotionalList.Index);
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>Announces the focused action in the list's action choice.</summary>
+        private void AnnounceListCommand(bool queue = false)
+        {
+            int count = _listCommands.Count;
+            if (count == 0) return;
+            var btn = _listCommands[_emotionalList.CommandIndex];
+            string label = btn != null ? Loc.Get(CommandLocKey(btn.cmd)) : Loc.Get("duel_cmd_unknown");
+            string text = Loc.Get("duel_emo_list_command_item",
+                label, _emotionalList.CommandIndex + 1, count);
+            if (queue) ScreenReader.SayQueued(text);
+            else ScreenReader.Say(text);
+        }
+
+        /// <summary>Fires one of the list's action buttons, exactly as a tap on it would.</summary>
+        private void ExecuteListCommand(Il2CppYgomGame.Duel.DuelCommandButton btn, string cardName)
+        {
+            var emoList = Il2CppYgomGame.Duel.EmotionalList.Instance;
+            _listCommands.Clear();
+            _emotionalList.CommandIndex = 0;
+
+            if (emoList == null || btn == null || btn.gameObject == null
+                || !btn.gameObject.activeInHierarchy)
+            {
+                DebugLogger.Log(LogCategory.Game, "FieldNav",
+                    "ExecuteListCommand: list or button no longer active");
+                ScreenReader.Say(Loc.Get("duel_action_error"));
+                _emotionalList.IsActive = false;
+                return;
+            }
+
+            var cmd = btn.cmd;
+            try
+            {
+                DebugLogger.Log(LogCategory.Game, "FieldNav",
+                    $"Command list: OnClickCommand({cmd}) for '{cardName}'");
+                if (cmd == Il2CppYgomGame.Duel.Engine.CommandType.Summon
+                    || cmd == Il2CppYgomGame.Duel.Engine.CommandType.SummonSp
+                    || cmd == Il2CppYgomGame.Duel.Engine.CommandType.SetMonst
+                    || cmd == Il2CppYgomGame.Duel.Engine.CommandType.Set)
+                {
+                    // The resulting CutinSummon/CutinSet's p1 IS our server seat.
+                    DuelEventAnnouncer.ArmLocalSeatCapture();
+                }
+                emoList.OnClickCommand(btn);
+                ScreenReader.Say(Loc.Get("duel_emo_list_command_done",
+                    Loc.Get(CommandLocKey(cmd)), cardName));
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log(LogCategory.Game, "FieldNav",
+                    $"OnClickCommand error: {ex.Message}");
+                ScreenReader.Say(Loc.Get("duel_action_error"));
+            }
+
+            _emotionalList.IsActive = false;
+            _emotionalList.MarkHandled(UnityEngine.Time.unscaledTime, EmoListHandledTimeout);
+        }
+
         private void CancelEmotionalList()
         {
             try
@@ -3095,7 +3381,7 @@ namespace DuelLinksAccess
                 {
                     try
                     {
-                        scl = UnityEngine.Object.FindObjectOfType<
+                        scl = SceneFinder.FindActive<
                             Il2CppYgomGame.Duel.SelectCardLocation>();
                     }
                     catch { }
@@ -3182,11 +3468,12 @@ namespace DuelLinksAccess
                 ? Loc.Get("duel_select_card")
                 : infoText;
 
-            ScreenReader.Say(Loc.Get("duel_card_select_prompt",
+            // Opened by the game: queue behind the event that led here
+            ScreenReader.SayQueued(Loc.Get("duel_card_select_prompt",
                 prompt, _selectLocations.Count));
 
             if (_selectLocations.Count > 0)
-                ReadSelectableCard(_selectIndex);
+                ReadSelectableCard(_selectIndex, queued: true);
         }
 
         /// <summary>
@@ -3256,7 +3543,7 @@ namespace DuelLinksAccess
         /// Reads the card at the given index in the selectable locations list.
         /// Tries to resolve the card name from the encoded location.
         /// </summary>
-        private void ReadSelectableCard(int index)
+        private void ReadSelectableCard(int index, bool queued = false)
         {
             if (index < 0 || index >= _selectLocations.Count) return;
 
@@ -3264,7 +3551,7 @@ namespace DuelLinksAccess
             string cardInfo = ResolveCardAtLocation(loc);
 
             ScreenReader.Say(Loc.Get("duel_card_select_item",
-                index + 1, _selectLocations.Count, cardInfo));
+                index + 1, _selectLocations.Count, cardInfo), interrupt: !queued);
         }
 
         /// <summary>
@@ -4289,7 +4576,7 @@ namespace DuelLinksAccess
                         // Immediately confirm via EmotionalList.OnDecide
                         try
                         {
-                            var eList = UnityEngine.Object.FindObjectOfType<
+                            var eList = SceneFinder.FindActive<
                                 Il2CppYgomGame.Duel.EmotionalList>();
                             if (eList != null)
                             {
@@ -4313,7 +4600,7 @@ namespace DuelLinksAccess
                         "Card already selected — calling OnDecide to confirm");
                     try
                     {
-                        var eList = UnityEngine.Object.FindObjectOfType<
+                        var eList = SceneFinder.FindActive<
                             Il2CppYgomGame.Duel.EmotionalList>();
                         if (eList != null)
                         {
@@ -4379,8 +4666,7 @@ namespace DuelLinksAccess
                     if ((int)phase > current && (movable & (1u << (int)phase)) != 0)
                     {
                         Il2CppYgomGame.Duel.Engine.DLL_DuelComMovePhase((int)phase);
-                        string phaseName = DuelEventAnnouncer.GetPhaseName(phase);
-                        ScreenReader.Say(Loc.Get("duel_advancing_phase", phaseName));
+                        DuelEventAnnouncer.AnnouncePhaseRequest(phase);
                         return;
                     }
                 }
@@ -4390,9 +4676,8 @@ namespace DuelLinksAccess
                 {
                     Il2CppYgomGame.Duel.Engine.DLL_DuelComMovePhase(
                         (int)Il2CppYgomGame.Duel.Engine.Phase.End);
-                    string endName = DuelEventAnnouncer.GetPhaseName(
+                    DuelEventAnnouncer.AnnouncePhaseRequest(
                         Il2CppYgomGame.Duel.Engine.Phase.End);
-                    ScreenReader.Say(Loc.Get("duel_advancing_phase", endName));
                     return;
                 }
 
@@ -4549,7 +4834,7 @@ namespace DuelLinksAccess
                 // DLL_DuelGetCurrentPhase isn't authoritative in PvP (server runs
                 // the phase machine), so prefer this over heuristics on the
                 // cached engine phase.
-                var phaseBtn = UnityEngine.Object.FindObjectOfType<
+                var phaseBtn = SceneFinder.FindActive<
                     Il2CppYgomGame.Duel.PhaseButtonViewController>();
                 if (phaseBtn != null)
                 {
@@ -4557,8 +4842,7 @@ namespace DuelLinksAccess
                     DebugLogger.Log(LogCategory.Game, "FieldNav",
                         $"Calling PhaseButtonViewController.OnClickPhase() (nextPhase={next})");
                     phaseBtn.OnClickPhase();
-                    ScreenReader.Say(Loc.Get("duel_advancing_phase",
-                        DuelEventAnnouncer.GetPhaseName(next)));
+                    DuelEventAnnouncer.AnnouncePhaseRequest(next);
                     return;
                 }
 
@@ -4587,16 +4871,16 @@ namespace DuelLinksAccess
                         : Il2CppYgomGame.Duel.Engine.Phase.End;
                     string btnName = isBattleAdvance ? "dirBpButton" : "dirEpButton";
 
-                    var allEm = UnityEngine.Object.FindObjectsOfType<
+                    var allEm = SceneFinder.FindAll<
                         Il2CppYgomGame.Duel.EmotionalCommand>(includeInactive: true);
-                    int emCount = allEm?.Length ?? 0;
+                    int emCount = allEm.Count;
                     DebugLogger.Log(LogCategory.Game, "FieldNav",
                         $"AdvancePhaseDirect: found {emCount} EmotionalCommand instance(s)");
 
                     bool fired = false;
-                    if (allEm != null)
+                    if (allEm.Count > 0)
                     {
-                        for (int i = 0; i < allEm.Length; i++)
+                        for (int i = 0; i < allEm.Count; i++)
                         {
                             var em = allEm[i];
                             if (em == null) continue;
@@ -4642,7 +4926,7 @@ namespace DuelLinksAccess
                         // through this path even when the button is inactive.
                         if (!fired)
                         {
-                            for (int i = 0; i < allEm.Length && !fired; i++)
+                            for (int i = 0; i < allEm.Count && !fired; i++)
                             {
                                 var em = allEm[i];
                                 if (em == null) continue;
@@ -4662,7 +4946,7 @@ namespace DuelLinksAccess
                         }
 
                         // Last resort: direct method call on the first instance
-                        if (!fired && allEm.Length > 0 && allEm[0] != null)
+                        if (!fired && allEm.Count > 0 && allEm[0] != null)
                         {
                             DebugLogger.Log(LogCategory.Game, "FieldNav",
                                 "  Last resort: direct EmotionalCommand method call");
@@ -4682,8 +4966,7 @@ namespace DuelLinksAccess
 
                     if (fired)
                     {
-                        ScreenReader.Say(Loc.Get("duel_advancing_phase",
-                            DuelEventAnnouncer.GetPhaseName(targetPhase)));
+                        DuelEventAnnouncer.AnnouncePhaseRequest(targetPhase);
                         return;
                     }
                     DebugLogger.Log(LogCategory.Game, "FieldNav",
@@ -4691,7 +4974,7 @@ namespace DuelLinksAccess
                 }
 
                 // Fallback: DuelMenu.ChangePhase directly
-                var duelMenu = UnityEngine.Object.FindObjectOfType<
+                var duelMenu = SceneFinder.FindActive<
                     Il2CppYgomGame.Duel.DuelMenu>();
                 if (duelMenu != null)
                 {
@@ -4702,8 +4985,7 @@ namespace DuelLinksAccess
                     DebugLogger.Log(LogCategory.Game, "FieldNav",
                         $"Calling DuelMenu.ChangePhase({targetPhase})");
                     duelMenu.ChangePhase(targetPhase);
-                    ScreenReader.Say(Loc.Get("duel_advancing_phase",
-                        DuelEventAnnouncer.GetPhaseName(targetPhase)));
+                    DuelEventAnnouncer.AnnouncePhaseRequest(targetPhase);
                     return;
                 }
 
@@ -4730,9 +5012,9 @@ namespace DuelLinksAccess
         {
             try
             {
-                var buttons = UnityEngine.Object.FindObjectsOfType<UnityEngine.UI.Button>();
+                var buttons = SceneFinder.FindAll<UnityEngine.UI.Button>();
                 int hits = 0;
-                for (int i = 0; i < buttons.Length; i++)
+                for (int i = 0; i < buttons.Count; i++)
                 {
                     var btn = buttons[i];
                     if (btn == null) continue;

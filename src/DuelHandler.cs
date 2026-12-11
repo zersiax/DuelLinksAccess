@@ -16,6 +16,7 @@ namespace DuelLinksAccess
     ///   I — Status (LP, phase, turn)
     ///   J — Toggle event log browsing
     ///   Space — Retry automatic draw during Draw Phase
+    ///   Result screen: Enter continues, Up/Down reach the other buttons
     ///   During log browsing:
     ///     Up/Down — Navigate entries (older/newer)
     ///     Tab — Re-read current entry
@@ -28,7 +29,7 @@ namespace DuelLinksAccess
     /// Field navigation is suppressed when a dialog overlay is active
     /// so DialogHandler can process duel dialogs (Yes/No, effect selection).
     /// </summary>
-    public class DuelHandler
+    public partial class DuelHandler
     {
         #region Fields
 
@@ -47,6 +48,9 @@ namespace DuelLinksAccess
         private bool _yesNoDialogAnnounced;
         private string _lastYesNoText = "";
         private float _yesNoCooldown; // Grace period after OnButton — game doesn't clear text immediately
+        // Set by the DuelCommonDialog.OpenYesNo postfix: a genuinely new prompt
+        // opened, even if its text matches the one we last answered.
+        private static bool _yesNoOpenedSignal;
 
         // Battle position dialog — ATK or DEF position choice
         private bool _bpDialogAnnounced;
@@ -113,9 +117,11 @@ namespace DuelLinksAccess
                 _tutorialArrowDismissAttempted = false;
                 _duelResultScanned = false;
                 _duelEndMessage = null;
+                ResetPrompts();
                 _yesNoDialogAnnounced = false;
                 _lastYesNoText = "";
                 _yesNoCooldown = 0f;
+                _yesNoOpenedSignal = false;
                 _selEffAnnounced = false;
                 _selEffIndex = 0;
                 _selEffCooldown = 0f;
@@ -197,6 +203,14 @@ namespace DuelLinksAccess
             // Multi-effect picker (SelectEffectDialog) — choose which of a card's
             // effects to activate. Tabbed dialog with its own OK/confirm button.
             if (HandleSelectEffectDialog()) return;
+
+            // Maximum monster: choose the card whose effect to use
+            if (HandleMaxEffectDialog()) return;
+
+            // Declaring a card name: search box above the card list
+            if (HandleDeclarationDialog()) return;
+
+            UpdateSelectionCounters();
 
             // Field navigation — most keys suppressed when a dialog overlay is active
             // so DialogHandler can handle duel dialogs (Yes/No, card selection).
@@ -463,17 +477,14 @@ namespace DuelLinksAccess
                 $"to ({end.x:F0},{end.y:F0})");
         }
 
-        private void OnDuelAnnouncement(string message, bool queued)
+        private void OnDuelAnnouncement(string message)
         {
             _eventLog.Add(message);
 
             // Don't interrupt log browsing with live announcements
             if (_eventLog.IsBrowsing) return;
 
-            if (queued)
-                ScreenReader.SayQueued(message);
-            else
-                ScreenReader.Say(message);
+            ScreenReader.SayQueued(message);
         }
 
         /// <summary>
@@ -571,6 +582,18 @@ namespace DuelLinksAccess
         }
 
         /// <summary>
+        /// Called from the Harmony postfix on DuelCommonDialog.OpenYesNo.
+        /// Marks that the game opened a new yes/no prompt, so it is handled
+        /// even when its text matches the previously answered prompt.
+        /// </summary>
+        public static void OnYesNoOpened()
+        {
+            _yesNoOpenedSignal = true;
+            DebugLogger.Log(LogCategory.Game, "DuelHandler",
+                "DuelCommonDialog.OpenYesNo: new prompt opened");
+        }
+
+        /// <summary>
         /// Checks for and handles the duel yes/no dialog (DuelCommonDialog).
         /// This dialog appears for tribute summon confirmation, effect activation prompts, etc.
         /// It's a MonoBehaviour on the duel HUD, not a standard VC-based dialog.
@@ -581,6 +604,17 @@ namespace DuelLinksAccess
             // Use IsActive (InDuel OR screen==Duel) instead of just InDuel,
             // because resumed duels never fire DuelStart so InDuel stays false.
             if (!IsActive) return false;
+
+            // The game just opened a new prompt: forget the previously answered
+            // text and end the cooldown so an identical prompt (second tribute
+            // summon of the same monster) is announced and handled.
+            if (_yesNoOpenedSignal)
+            {
+                _yesNoOpenedSignal = false;
+                _lastYesNoText = "";
+                _yesNoDialogAnnounced = false;
+                _yesNoCooldown = 0f;
+            }
 
             // After calling OnButton, the game doesn't clear dlgText immediately.
             // Skip checks during the cooldown so the user can proceed (e.g., select
@@ -599,12 +633,10 @@ namespace DuelLinksAccess
 
                 if (dlg == null || dlg.content == null || !dlg.content.activeSelf)
                 {
-                    // Dialog closed — reset tracking
-                    if (_yesNoDialogAnnounced)
-                    {
-                        _yesNoDialogAnnounced = false;
-                        _lastYesNoText = "";
-                    }
+                    // Dialog closed — reset tracking, including the answered
+                    // text, so a later prompt with the same text is treated as new.
+                    _yesNoDialogAnnounced = false;
+                    _lastYesNoText = "";
                     return false;
                 }
 
@@ -621,11 +653,8 @@ namespace DuelLinksAccess
 
                 if (string.IsNullOrEmpty(text))
                 {
-                    if (_yesNoDialogAnnounced)
-                    {
-                        _yesNoDialogAnnounced = false;
-                        _lastYesNoText = "";
-                    }
+                    _yesNoDialogAnnounced = false;
+                    _lastYesNoText = "";
                     return false;
                 }
 
@@ -639,11 +668,14 @@ namespace DuelLinksAccess
                 {
                     _yesNoDialogAnnounced = true;
                     _lastYesNoText = text;
-                    ScreenReader.Say(Loc.Get("duel_yesno_prompt", text));
+                    NotePromptOpen(text);
+                    ScreenReader.SayQueued(Loc.Get("duel_yesno_prompt", text));
 
                     DebugLogger.Log(LogCategory.Game, "DuelHandler",
                         $"DuelCommonDialog active: text='{text}'");
                 }
+
+                KeepPromptOpen();
 
                 // Enter/Space = Yes
                 if (InputManager.TryConsumeKeyDown(KeyCode.Return)
@@ -721,7 +753,7 @@ namespace DuelLinksAccess
                 if (!_bpDialogAnnounced)
                 {
                     _bpDialogAnnounced = true;
-                    ScreenReader.Say(Loc.Get("duel_battle_position"));
+                    ScreenReader.SayQueued(Loc.Get("duel_battle_position"));
                 }
 
                 // Enter or 1 = ATK position
@@ -819,12 +851,12 @@ namespace DuelLinksAccess
 
                     string info = StripText(dlg.infoText);
                     string eff = StripText(dlg.effectText);
-                    if (count > 1)
-                        ScreenReader.Say(Loc.Get("duel_effect_intro",
-                            info, _selEffIndex + 1, count, eff));
-                    else
-                        ScreenReader.Say(Loc.Get("duel_effect_single", info, eff));
+                    NotePromptOpen(info);
+                    ScreenReader.SayQueued(count > 1
+                        ? Loc.Get("duel_effect_intro", info, _selEffIndex + 1, count, eff)
+                        : Loc.Get("duel_effect_single", info, eff));
                 }
+                KeepPromptOpen();
 
                 // Up = previous effect
                 if (count > 1
@@ -1025,72 +1057,6 @@ namespace DuelLinksAccess
             {
                 DebugLogger.Log(LogCategory.Game, "DuelHandler",
                     $"[SelEff] dump error: {ex.Message}");
-            }
-        }
-
-        /// <summary>
-        /// Handles the post-duel result screen (YOU WIN/LOSE with OK button).
-        /// Finds the DuelEndMessage MonoBehaviour and calls OnNextButton() directly —
-        /// this is the exact method the game's OK button invokes. It sets
-        /// isNextButtonClicked=true, which TaskHUDDuelEnd.WaitWinLoseStep watches for.
-        /// </summary>
-        private void HandleDuelResult()
-        {
-            if (!_duelResultScanned)
-            {
-                _duelResultScanned = true;
-                _duelEndMessage = null;
-
-                try
-                {
-                    _duelEndMessage = UnityEngine.Object.FindObjectOfType<Il2Cpp.DuelEndMessage>();
-                    if (_duelEndMessage != null)
-                    {
-                        var result = _duelEndMessage.resultType;
-                        string resultText = result switch
-                        {
-                            Il2CppYgomGame.Duel.Engine.ResultType.Win => Loc.Get("duel_result_win"),
-                            Il2CppYgomGame.Duel.Engine.ResultType.Lose => Loc.Get("duel_result_lose"),
-                            Il2CppYgomGame.Duel.Engine.ResultType.Draw => Loc.Get("duel_result_draw"),
-                            _ => result.ToString()
-                        };
-                        ScreenReader.Say(Loc.Get("duel_result_screen", resultText));
-                        DebugLogger.Log(LogCategory.Game, "DuelResult",
-                            $"DuelEndMessage found, result={result}, nextClicked={_duelEndMessage.isNextButtonClicked}");
-                    }
-                    else
-                    {
-                        // DuelEndMessage not yet created — re-scan next frame
-                        _duelResultScanned = false;
-                    }
-                }
-                catch (System.Exception ex)
-                {
-                    DebugLogger.Log(LogCategory.Game, "DuelResult", $"Scan error: {ex.Message}");
-                    _duelResultScanned = false;
-                }
-            }
-
-            if (_duelEndMessage == null) return;
-
-            // Enter/Space = click OK (call OnNextButton directly)
-            if (InputManager.TryConsumeKeyDown(KeyCode.Return)
-                || InputManager.TryConsumeKeyDown(KeyCode.KeypadEnter)
-                || InputManager.TryConsumeKeyDown(KeyCode.Space))
-            {
-                try
-                {
-                    DebugLogger.Log(LogCategory.Game, "DuelResult",
-                        "Calling DuelEndMessage.OnNextButton()");
-                    _duelEndMessage.OnNextButton();
-                    ScreenReader.Say("OK");
-                    _duelEndMessage = null;
-                }
-                catch (System.Exception ex)
-                {
-                    DebugLogger.Log(LogCategory.Game, "DuelResult",
-                        $"OnNextButton error: {ex.Message}");
-                }
             }
         }
 

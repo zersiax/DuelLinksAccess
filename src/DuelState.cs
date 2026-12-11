@@ -51,6 +51,7 @@ namespace DuelLinksAccess
         private const int LocateExtra = 14;
         private const int LocateDeck = 15;
         private const int LocateGrave = 16;
+        private const int LocateBanished = 17;
 
         // Field locates for monster / spell zones (Speed Duel: 3 slots each).
         // The engine fills monsters at 2 → 3 → 1 (middle, right, left) and
@@ -71,6 +72,9 @@ namespace DuelLinksAccess
         private static readonly int[] _lp = { -1, -1 };
         private static bool _inDuel;
         private static bool _duelEnded;
+        // Cards banished face-down: their names stay hidden
+        private static readonly System.Collections.Generic.HashSet<int>
+            _faceDownBanished = new();
 
         #endregion
 
@@ -212,6 +216,23 @@ namespace DuelLinksAccess
         /// "slot" is the within-zone index, always 0 for one-slot field zones.
         /// </summary>
         public static CardSnapshot? GetFieldCard(int player, int locate, int slot)
+        {
+            var card = ReadFieldCard(player, locate, slot);
+            if (!card.HasValue) return null;
+
+            // Piles have no battle position or face of their own: the
+            // graveyard is always open, the banished pile open except for
+            // cards that went there face-down.
+            if (locate == LocateGrave) return card.Value with { IsFaceUp = true };
+            if (locate != LocateBanished) return card;
+
+            bool isFaceUp = !_faceDownBanished.Contains(card.Value.UniqueId);
+            return isFaceUp || IsMine(player)
+                ? card.Value with { IsFaceUp = isFaceUp }
+                : card.Value with { IsFaceUp = false, CardDbId = 0, Name = null };
+        }
+
+        private static CardSnapshot? ReadFieldCard(int player, int locate, int slot)
         {
             var root = FindFieldCardRoot(player, locate, slot);
             if (root == null)
@@ -411,6 +432,22 @@ namespace DuelLinksAccess
             catch { return null; }
         }
 
+        /// <summary>
+        /// Name of the hand card with this unique id, or null when it is not
+        /// in the hand (yet) or its identity is unknown.
+        /// </summary>
+        public static string GetHandCardName(int player, int uniqueId)
+        {
+            if (uniqueId <= 0) return null;
+            int size = GetHandSize(player);
+            for (int slot = 0; slot < size; slot++)
+            {
+                var card = GetHandCard(player, slot);
+                if (card?.UniqueId == uniqueId) return card.Value.Name;
+            }
+            return null;
+        }
+
         /// <summary>Number of cards in the given player's hand.</summary>
         public static int GetHandSize(int player)
         {
@@ -525,6 +562,7 @@ namespace DuelLinksAccess
                     case LocateExtra: return half.extraPlace;
                     case LocateDeck:  return half.deckPlace;
                     case LocateGrave: return half.gravePlace;
+                    case LocateBanished: return half.excludePlace;
                 }
             }
             catch { }
@@ -663,6 +701,7 @@ namespace DuelLinksAccess
                     _localSeat = -1; // matchmaking may have assigned a new seat
                     _currentPhase = Il2CppYgomGame.Duel.Engine.Phase.Null;
                     _turnTracker.Reset();
+                    _faceDownBanished.Clear();
                     // Don't reset _lp — LifeSet fires BEFORE DuelStart with
                     // the starting values, and we want to keep them.
                     break;
@@ -670,6 +709,15 @@ namespace DuelLinksAccess
                 case Il2CppYgomGame.Duel.Engine.ViewType.DuelEnd:
                     _duelEnded = true;
                     _inDuel = false;
+                    break;
+
+                case Il2CppYgomGame.Duel.Engine.ViewType.CardMove:
+                    int movedUid = DuelEventDecoder.MoveUniqueId(p1);
+                    var destination = DuelPosition.Decode(p3);
+                    if (destination.Locate == LocateBanished && !destination.IsFaceUp)
+                        _faceDownBanished.Add(movedUid);
+                    else
+                        _faceDownBanished.Remove(movedUid);
                     break;
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.PhaseChange:
@@ -710,6 +758,7 @@ namespace DuelLinksAccess
             _localSeat = -1;
             _currentPhase = Il2CppYgomGame.Duel.Engine.Phase.Null;
             _turnTracker.Reset();
+            _faceDownBanished.Clear();
             _lp[0] = -1;
             _lp[1] = -1;
         }
@@ -767,6 +816,7 @@ namespace DuelLinksAccess
         {
             return locate == LocateExtra
                 || locate == LocateGrave
+                || locate == LocateBanished
                 || locate == LocateDeck;
         }
 

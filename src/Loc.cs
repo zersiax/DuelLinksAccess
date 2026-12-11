@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 
 namespace DuelLinksAccess
 {
@@ -51,6 +51,16 @@ namespace DuelLinksAccess
         }
 
         /// <summary>
+        /// True when a string exists for the key (for id-keyed label maps
+        /// that need their own fallback).
+        /// </summary>
+        public static bool Has(string key)
+        {
+            if (!_initialized) Initialize();
+            return _english.ContainsKey(key);
+        }
+
+        /// <summary>
         /// Gets a localized label for a shortcut panel key.
         /// Falls back to a cleaned-up version of the key if not mapped.
         /// </summary>
@@ -92,7 +102,7 @@ namespace DuelLinksAccess
         {
             // ===== GENERAL =====
             _english["mod_loaded"] = "Duel Links Access loaded. F1 for help.";
-            _english["help_text"] = "Key bindings: Up down arrows navigate items. Enter activate. Escape or Backspace go back. Space rescan screen. Tab re-read current item. During duel: Up down move between field rows. Left right move between columns. Zone hotkeys: C hand, M monsters, S spells, T field spell, G graveyard, B banished, D extra deck. Hold Shift for opponent zones. 1 2 3 monster slots. 4 5 left and right extra monster zones (shared row between players, no shift; also reachable via Up arrow from your monster row). L read life points. Enter open actions. V re-read card. F field summary. P advance phase. Draws happen automatically. Press Space during Draw Phase to retry a delayed draw. Space while animations play taps the screen to fast-forward them, like sighted players do; the PvP turn clock keeps draining during animations, so tap through them. I status. J event log. Control Q surrender the duel, then confirm Yes in the dialog. Deck editor: Tab switch zones. Left right browse cards. Enter add or remove card. V read card details. I deck stats. S current skill. K change skill. U set as active deck. A deck accessories, card sleeve and game mat. Control S save. Shop: Tab switch categories. Left right browse items. Enter purchase. G gem balance. C or I item details. Ticket Exchange: Left right browse cards. Enter select card. Space confirm exchange. G ticket count. Card Trader: Left right browse trades. Enter select and open the trade confirmation, then confirm in the dialog. C or I trade details. G gold balance. F list trader tabs, then a number key opens one, for example conversion or special processing. Space confirm a card-conversion list. Home / Duel World: Up down navigate destinations. Left right change area (or character on the character panel). Enter activate. G gem balance. B toggle browse-all mode if a button isn't in the curated list. F1 Help. F11 Activate tutorial arrow target (use only when the target isn't reachable via arrow keys; otherwise navigate to it and press Enter). F12 Toggle debug mode. Control R Repeat last announcement.";
+            _english["help_text"] = "Key bindings: Up down arrows navigate items. Enter activate. Escape or Backspace go back. Space rescan screen. Tab re-read current item. During duel: Up down move between field rows. Left right move between columns. Zone hotkeys: C hand, M monsters, S spells, T field spell, G graveyard, B banished, D extra deck. Hold Shift for opponent zones. 1 2 3 monster slots. 4 5 left and right extra monster zones (shared row between players, no shift; also reachable via Up arrow from your monster row). L read life points. Enter open actions. V re-read card. F field summary. P advance phase. Draws happen automatically. Press Space during Draw Phase to retry a delayed draw. Space while animations play taps the screen to fast-forward them, like sighted players do; the PvP turn clock keeps draining during animations, so tap through them. I status. J event log. Control Q surrender the duel, then confirm Yes in the dialog. Declaring a card name: F search by name, D list the cards in your deck. After the duel: Enter to continue, up and down for more options such as Retry or Save replay. PvP matchmaking: Tab status, Escape cancel. Deck editor: Tab switch zones. Left right browse cards. Enter add or remove card. V read card details. I deck stats. S current skill. K change skill. U set as active deck. A deck accessories, card sleeve and game mat. B auto build. F filter and sort options for the collection. Control F text search. M deck menu. C copy deck. Control S save. In text fields: press Enter on the field, type, then Enter to confirm or Escape to cancel; Up arrow reads what you typed. Shop: Tab switch categories. Left right browse items. Enter purchase. G gem balance. C or I item details. Ticket Exchange: Left right browse cards. Enter select card. Space confirm exchange. G ticket count. Card Trader: Left right browse trades. Enter select and open the trade confirmation, then confirm in the dialog. C or I trade details. G gold balance. F list trader tabs, then a number key opens one, for example conversion or special processing. Space confirm a card-conversion list. Home / Duel World: Up down navigate destinations. Left right change area (or character on the character panel). Enter activate. G gem balance. B toggle browse-all mode if a button isn't in the curated list. F1 Help. F11 Activate tutorial arrow target (use only when the target isn't reachable via arrow keys; otherwise navigate to it and press Enter). F12 Toggle debug mode. Control R Repeat last announcement.";
             _english["debug_mode"] = "Debug mode {0}";
             _english["tutorial_arrow_activated"] = "Tutorial arrow activated";
             _english["tutorial_arrow_no_arrow"] = "No tutorial arrow active";
@@ -114,17 +124,148 @@ namespace DuelLinksAccess
             _english["screen_store"] = "Store";
             _english["screen_notices"] = "Notices";
             _english["screen_duel_trials"] = "Duel Trials";
-            _english["duel_trials_quiz"] = "Quiz Level {0}";
+            _english["duel_trials_banner_1"] = "Loaner Deck Duels";
+            _english["duel_trials_banner_2"] = "Duel Quizzes";
+            _english["duel_trials_banner_5"] = "Tutorial";
+            _english["duel_trials_banner_unknown"] = "Duel Trials mode {0}";
+            _english["duel_trials_banner_badge"] = "{0}, {1} new";
+            _english["trials_reward"] = "reward {0}";
+            _english["guide_message"] = "{0}: {1}";
             _english["no_repeat"] = "Nothing to repeat";
 
             // ===== DIALOGS =====
             _english["dialog_buttons"] = "{0} items. Up down to navigate, Enter to press, Left right for sliders.";
             _english["dialog_button_item"] = "{2}, {0} of {1}";
-            _english["dialog_slider_item"] = "Slider, value {2}, {0} of {1}, range {3} to {4}. Left right to adjust.";
+            _english["dialog_slider_item"] = "{5}, slider, value {2}, {0} of {1}, range {3} to {4}. Left right to adjust.";
+            _english["dialog_slider_item_plain"] = "Slider, value {2}, {0} of {1}, range {3} to {4}. Left right to adjust.";
             _english["dialog_slider"] = "Slider: {0}";
             _english["dialog_no_buttons"] = "No interactive items found. Press Space to re-scan.";
             _english["dialog_click_error"] = "Could not press button";
+            _english["dialog_button_enabled"] = "{0} now available";
+            _english["debug_dump_done"] = "Dumped {0} objects to the log";
+            _english["debug_dump_failed"] = "Dump failed";
+            _english["item_with_count"] = "{0} ×{1}";
+            _english["item_bonus"] = "bonus {0}";
+            _english["item_received"] = "received";
+            _english["mission_owner"] = "{0}: {1}";
+            _english["mission_reward"] = "reward {0}";
+            _english["label_card"] = "{0}, card";
+            _english["label_card_owned"] = "{0}, you own {1}";
+            _english["label_rule_switch"] = "Showing {0}. Press to switch format";
+            _english["recipe_skill"] = "skill {0}";
+            _english["recipe_completion"] = "required cards and skill {0} complete";
+            _english["recipe_new"] = "new";
+            _english["custom_show_list"] = "Show list of {0}";
+            _english["custom_sleeve"] = "Card sleeve";
+            _english["custom_mat"] = "Game mat";
+            _english["custom_selected"] = "selected";
+            _english["series_unknown"] = "World {0}";
+            _english["series_switch_button"] = "Change duel world, current: {0}";
+            _english["demo_list_intro"] = "Summoning Animation List, {0} cards. Up and down to browse, Enter to select a card, Enter again to view its animation, V for details, Tab for sort and filter.";
+            _english["demo_list_count"] = "{0} cards";
+            _english["demo_zone_menu"] = "Menu. Sort, filter and Speed or Rush. Tab to return to the cards.";
+            _english["demo_playable"] = "animation viewable";
+            _english["demo_not_playable"] = "animation locked";
+            _english["demo_charas"] = "summoned by {0}";
+            _english["demo_open_failed"] = "Could not open this card";
+            _english["demo_selected"] = "Selected";
+            _english["demo_selected_action"] = "Selected. Enter again: {0}";
+            _english["demo_no_action"] = "No action available for this card";
+            _english["dialog_row_action"] = "{0}, {1}";
+            _english["dialog_heading_item"] = "{2} heading, {0} of {1}";
+            _english["album_unlock_price"] = "unlock for {0} gold, you have {1}";
+            _english["album_voiced"] = "voiced";
+            _english["album_play"] = "play";
+            _english["label_info_button"] = "Info";
+            // Duel Studio menu banners, keyed by ListMenuBanner.BannerID
+            _english["studio_banner_0"] = "Deck Editor";
+            _english["studio_banner_1"] = "Card Catalog";
+            _english["studio_banner_2"] = "Summoning Animation List";
+            _english["studio_banner_4"] = "Customization";
+            _english["studio_banner_7"] = "KC Report";
+            _english["studio_banner_8"] = "Decklists";
+            _english["studio_banner_9"] = "Skill List";
+            _english["studio_banner_11"] = "Duel Column";
+            _english["studio_banner_12"] = "Popularity Ranking";
+            _english["studio_banner_15"] = "Scene Album";
+            _english["studio_banner_16"] = "Chronicle Card";
+            _english["studio_banner_unknown"] = "Menu option {0}";
+            _english["seek_first"] = "First page";
+            _english["seek_previous"] = "Previous page";
+            _english["seek_next"] = "Next page";
+            _english["seek_last"] = "Last page";
+            _english["seek_page"] = "page {0} of {1}";
+            _english["seek_with_page"] = "{0}, {1}";
+            _english["screen_tab_selected"] = "{0}, selected tab";
+            _english["screen_tab"] = "{0}, tab";
+            _english["dialog_toggle_on"] = "on";
+            _english["dialog_toggle_off"] = "off";
+            _english["settings_muted"] = "mute button, muted";
+            _english["settings_not_muted"] = "mute button, sound on";
+            _english["screen_heading"] = "{0}, heading";
+
+            // ===== PLAYER PROFILE =====
+            _english["profile_icon"] = "Change profile icon";
+            _english["profile_name"] = "{0}, change name";
+            _english["profile_stat"] = "{0}: {1}";
+            _english["profile_rank_none"] = "no data";
+            _english["profile_past_ranks"] = "Past seasons: {0}";
+            _english["screen_no_details"] = "No details";
+            _english["screen_items_added"] = "{0} new items";
+            _english["label_selected"] = "selected";
+
+            // ===== GATE =====
+            _english["gate_prev"] = "Previous duelist";
+            _english["gate_next"] = "Next duelist";
+            _english["gate_chara_list"] = "{0}, duelist list";
+            _english["gate_world"] = "World: {0}";
+            _english["gate_duel_cost"] = "{0}, costs {1}";
+            _english["gate_cost_item"] = "{1} {0}, you have {2}";
+            _english["gate_cost_short"] = "{0}, not enough";
+            _english["gate_item_unknown"] = "item";
+            _english["gate_duelist_unknown"] = "Duelist";
+            _english["gate_summary"] = "{0}, {1}";
+
+            // ===== SIDE PANE CARD LIST =====
+            _english["pane_cards_title"] = "Cards";
+            _english["pane_cards_heading"] = "{0}, {1} cards";
+            _english["pane_card_owned"] = "you own {0}";
+            _english["pane_card_not_owned"] = "not owned";
+            _english["rarity_n"] = "Normal";
+            _english["rarity_r"] = "Rare";
+            _english["rarity_sr"] = "Super Rare";
+            _english["rarity_ur"] = "Ultra Rare";
+            _english["pane_deck_info"] = "Deck Info: {0}";
+            _english["pane_deck_skill"] = "skill {0}";
+            _english["pane_deck_main"] = "Main Deck {0}";
+            _english["pane_deck_extra"] = "Extra Deck {0}";
+
+            // ===== PVP ARENA =====
+            // Keys follow the banner title art: GUI_T_ModeSelect_PVPTitle<id>
+            _english["pvp_banner_0"] = "Casual Duels";
+            _english["pvp_banner_1"] = "Friend Duels";
+            _english["pvp_banner_2"] = "Replays";
+            _english["pvp_banner_2_2"] = "Favorite Replays";
+            _english["pvp_banner_3"] = "Duel Room";
+            _english["pvp_banner_4"] = "Ranked Duels";
+            _english["pvp_banner_8"] = "PvP Results by Region";
+            _english["pvp_banner_11"] = "KC Cup Points";
+            _english["pvp_banner_13"] = "Character Deck Duels";
+            _english["pvp_banner_unknown"] = "PvP mode {0}";
+            _english["pvp_deck"] = "Deck: {0}";
+            _english["pvp_deck_ace"] = "Deck: {0}, {1}";
+            _english["pvp_deck_unknown"] = "deck";
+            _english["pvp_region_total"] = "{0}, Number of Duels: {1}";
+            _english["pvp_region_country"] = "{0}: {1}";
+            _english["pvp_kc_no_score"] = "no score";
+            _english["pvp_kc_tab"] = "From rank {0}";
+            _english["label_page_continue"] = "Continue";
             _english["dialog_row_info"] = "{0}, more info";
+            _english["friend_last_login"] = "last login {0}";
+            _english["friend_row_action"] = "{0}, {1}";
+            _english["dialog_table_row"] = "{0}: {1}";
+            _english["dialog_table_cell"] = "{0} {1}";
+            _english["dialog_table_empty"] = "no results";
             _english["dialog_text_mode"] = "Press Enter or Space to continue.";
 
             // ===== AGE VERIFICATION =====
@@ -151,17 +292,30 @@ namespace DuelLinksAccess
             _english["transfer_not_selectable"] = "This card can't be exchanged.";
             _english["transfer_need_selection"] = "Choose at least one card to exchange first.";
             _english["transfer_empty"] = "No cards available to exchange.";
+            _english["transfer_list_default"] = "Exchangeable Cards";
+            _english["transfer_list_hint"] = "Press L for {0}.";
+            _english["transfer_list_unavailable"] = "No card list button on this screen.";
+            _english["catalog_entered_obtained"] = "Cards you got. Left right to browse, C for description, Enter to continue.";
+            _english["catalog_entered_obtained_sr"] = "The SR cards you got. Left right to browse, C for description, Enter to continue.";
+            _english["catalog_entered_obtained_ur"] = "The UR cards you got. Left right to browse, C for description, Enter to continue.";
+            _english["catalog_obtained_count"] = "{0} cards";
+            _english["catalog_obtained_continue"] = "Continue";
+            _english["catalog_entered_select"] = "Card list. Left right to browse, C for description, Tab for filters and menu.";
             _english["transfer_loading"] = "Loading exchange cards, please wait.";
             _english["transfer_load_failed"] = "The exchange list didn't load. Press Escape and try again.";
             _english["transfer_cost_shortage"] = "You own {1} of {0}, but this exchange needs {2}. You can't make this trade. Press Escape to go back.";
             _english["screen_cutscene"] = "Cutscene. Press Enter or Space to advance.";
+            _english["scenario_no_reaction"] = "The game shows nothing here and does not react. If it stays this way, restart the game.";
+            _english["screen_download_complete"] = "Download complete. {0}. Press Enter.";
             _english["screen_no_text"] = "No page text";
 
             // ===== DUEL WORLD MAP =====
-            _english["map_area_street"] = "Street";
-            _english["map_area_alley"] = "Alley";
-            _english["map_area_park"] = "Park";
-            _english["map_area_shop"] = "Shop";
+            // Named after the facility each area holds (internal MapArea
+            // names Street / Alley / Park are not shown in game).
+            _english["map_area_street"] = "PvP Arena area";
+            _english["map_area_alley"] = "Duel Studio area";
+            _english["map_area_park"] = "Gate area";
+            _english["map_area_shop"] = "Shop area";
             _english["map_npc_challenge"] = "Challenge Duelist";
             _english["map_npc_standard"] = "Standard Duelist";
             _english["map_npc_legendary"] = "Legendary Duelist";
@@ -191,10 +345,10 @@ namespace DuelLinksAccess
             _english["card_rush_tag"] = "Rush Duel card";
             _english["trader_cost_gold"] = "{0} gold";
             _english["trader_cost_gold_poss"] = "{0} gold (have {1})";
-            _english["trader_cost_card"] = "{1} Ã—{0}";
-            _english["trader_cost_card_poss"] = "{1} Ã—{0} (have {2})";
-            _english["trader_cost_item"] = "{0} Ã—{1}";
-            _english["trader_cost_item_poss"] = "{0} Ã—{1} (have {2})";
+            _english["trader_cost_card"] = "{1} ×{0}";
+            _english["trader_cost_card_poss"] = "{1} ×{0} (have {2})";
+            _english["trader_cost_item"] = "{0} ×{1}";
+            _english["trader_cost_item_poss"] = "{0} ×{1} (have {2})";
             _english["trader_stock"] = "Stock: {0}";
             _english["trader_gold"] = "Gold: {0}";
             _english["trader_gold_unknown"] = "Gold balance unavailable";
@@ -229,8 +383,9 @@ namespace DuelLinksAccess
             _english["home_items"] = "Home screen: {0} items";
             // Label first â€” position info is secondary for navigation efficiency
             _english["home_item"] = "{2}, {0} of {1}";
-            _english["home_area_selector"] = "Area: {0}";
+            _english["home_area_selector"] = "Map: {0}";
             _english["home_area_changed"] = "Now in {0}";
+            _english["home_map_loaded"] = "Map loaded, {0} items";
             _english["home_area_left"] = "Previous area";
             _english["home_area_right"] = "Next area";
             _english["home_area_unknown"] = "Area {0}";
@@ -243,7 +398,12 @@ namespace DuelLinksAccess
             _english["home_info"] = "Info";
             _english["home_user_info"] = "Player Info";
             _english["home_option"] = "Options";
-            _english["home_neuron_code"] = "Neuron Code";
+            _english["home_neuron_code"] = "Standard Duelists";
+            _english["home_duelist_gauge"] = "Standard Duelists: {0} of {1}";
+            _english["home_duelist_boost"] = "boost active";
+            _english["home_duelist_boost_time"] = "boost active, {0}";
+            _english["home_master_key_active"] = "Master Gate Key active";
+            _english["home_duelist_items"] = "press for items";
             _english["home_character"] = "Character: {0}";
             _english["home_character_unknown"] = "Unknown character";
             _english["home_deck_select"] = "Select Deck";
@@ -253,6 +413,11 @@ namespace DuelLinksAccess
             _english["home_duel_center"] = "Duel Center";
             _english["home_chara_selector"] = "Character: {0}";
             _english["home_chara_exp_up"] = "Level up {0}";
+            _english["deck_panel"] = "Deck: {0}";
+            _english["deck_panel_skill"] = "Deck: {0}, skill {1}";
+            _english["deck_panel_empty"] = "Select deck";
+            _english["deck_panel_warning"] = "deck is not valid";
+            _english["alt_style_missions"] = "Alt Style Missions";
             _english["home_chara_deck"] = "{0}'s deck";
             _english["home_chara_change_series"] = "Change series";
             _english["home_chara_change_style"] = "Change style";
@@ -266,6 +431,9 @@ namespace DuelLinksAccess
             _english["home_character_button"] = "Open character panel";
             _english["home_duel_shortcut"] = "Quick duel";
             _english["home_series"] = "Change duel world";
+            _english["home_map_object_gone"] = "{0} is not on the map right now";
+            _english["home_map_object_failed"] = "The game did not respond to this. Press Space to refresh the list.";
+            _english["home_series_failed"] = "The world list did not open";
             _english["home_series_option"] = "World: {0}";
             _english["home_series_cancel"] = "Cancel world change";
             _english["home_series_rush"] = "Rush Duel";
@@ -290,6 +458,11 @@ namespace DuelLinksAccess
             // ===== DUEL: GENERAL =====
             _english["duel_started"] = "Duel started";
             _english["duel_ended"] = "Duel ended";
+            _english["duel_result_screen_options"] = "{0}. Press Enter to continue, or up and down for more options";
+            _english["duel_result_next"] = "OK";
+            _english["duel_result_retry"] = "Retry the duel";
+            _english["duel_result_save_replay"] = "Save replay";
+            _english["duel_result_good"] = "Send a like";
             _english["duel_result_button"] = "Press Enter: {0}";
             _english["duel_result_screen"] = "{0}. Press Enter to continue";
             _english["duel_result_win"] = "You win";
@@ -301,6 +474,13 @@ namespace DuelLinksAccess
             _english["duel_not_in_duel"] = "Not in a duel";
             _english["duel_status"] = "Turn {0}, {1}. {2}. Your LP: {3}. Opponent LP: {4}";
             _english["duel_status_error"] = "Could not read duel status";
+
+            // ===== RESULT PAGES AND MATCHMAKING =====
+            _english["result_rewards"] = "Rewards: {0}";
+            _english["result_next_reward"] = "Next reward at level {0}: {1}";
+            _english["pvp_matching_opened"] = "Matchmaking. Escape to cancel, Tab for status.";
+            _english["pvp_matching_elapsed"] = "Searching for {0} seconds";
+            _english["pvp_matching_cancelling"] = "Cancelling";
 
             // ===== DUEL: TURNS AND PHASES =====
             _english["duel_turn"] = "Turn {0}. {1}";
@@ -332,24 +512,65 @@ namespace DuelLinksAccess
             // ===== DUEL: CARD EVENTS =====
             _english["duel_a_card"] = "A card";
             _english["duel_a_monster"] = "A monster";
-            _english["duel_summoned"] = "{0} summoned";
-            _english["duel_sp_summoned"] = "{0} special summoned";
+            // Own cards are named plainly, opposing ones are always marked
+            _english["duel_subject_opponent"] = "Opponent's {0}";
+            _english["duel_subject_opponent_unknown"] = "An opponent's card";
+            _english["duel_summoned_mine"] = "{0} {1}";
+            _english["duel_summoned_opponent"] = "Opponent {1} {0}";
+            _english["duel_summon_normal"] = "summoned";
+            _english["duel_summon_special"] = "special summoned";
+            _english["duel_summon_fusion"] = "fusion summoned";
+            _english["duel_summon_synchro"] = "synchro summoned";
+            _english["duel_summon_ritual"] = "ritual summoned";
+            _english["duel_summon_xyz"] = "Xyz summoned";
+            _english["duel_summon_pendulum"] = "pendulum summoned";
+            _english["duel_summon_link"] = "link summoned";
+            _english["duel_summon_maximum"] = "maximum summoned";
+            _english["duel_flip_summoned"] = "{0} flip summoned";
             _english["duel_card_set"] = "A card was set";
+            _english["duel_set_named"] = "{0} set";
+            _english["duel_opponent_set_monster"] = "Opponent set a monster";
+            _english["duel_opponent_set_spell"] = "Opponent set a spell or trap";
             _english["duel_activated"] = "{0} activated";
+            _english["duel_activated_opponent"] = "Opponent activated {0}";
             _english["duel_destroyed"] = "{0} destroyed";
-            _english["duel_flipped"] = "{0} flipped";
+            _english["duel_targeted"] = "{0} targeted";
+            _english["duel_flipped"] = "{0} flipped face up";
+            _english["duel_flipped_down"] = "{0} turned face down";
             _english["duel_drew_card"] = "Drew a card";
+            _english["duel_drew_named"] = "Drew {0}";
             _english["duel_opponent_drew"] = "Opponent drew a card";
-            _english["duel_fusion"] = "Fusion summon";
+            _english["duel_opponent_drew_count"] = "Opponent drew {0} cards";
+            _english["duel_move_added"] = "{0} added to hand";
+            _english["duel_move_to_hand"] = "{0} returned to hand";
+            _english["duel_move_to_deck"] = "{0} returned to deck";
+            _english["duel_move_discarded"] = "{0} sent from hand to graveyard";
+            _english["duel_move_deck_to_grave"] = "{0} sent from deck to graveyard";
+            _english["duel_move_to_grave"] = "{0} sent to graveyard";
+            _english["duel_move_tributed"] = "{0} tributed";
+            _english["duel_move_banished"] = "{0} banished";
+            _english["duel_move_banished_face_down"] = "{0} banished face-down";
+            _english["duel_control_mine"] = "You take control of {0}";
+            _english["duel_control_opponent"] = "Opponent takes control of {0}";
+            _english["duel_coin_toss"] = "Coin toss: {0}";
+            _english["duel_coin_heads"] = "heads";
+            _english["duel_coin_tails"] = "tails";
+            _english["duel_dice_mine"] = "You rolled {0}";
+            _english["duel_dice_opponent"] = "Opponent rolled {0}";
 
             // ===== DUEL: ACTIONS =====
             _english["duel_your_move"] = "Your move";
             _english["duel_opponent_thinking"] = "Opponent is thinking";
-            _english["duel_attack"] = "Attack declared";
+            _english["duel_attack_declared"] = "{0} attacks";
+            _english["duel_attack_direct"] = "{0} attacks directly";
+            _english["duel_attack_target"] = "{0} attacks {1}";
+            _english["duel_attack_face_down"] = "a face-down monster";
             _english["duel_command_available"] = "Select an action";
             _english["duel_dialog"] = "Duel prompt";
             _english["duel_select_card"] = "Select a card";
             _english["duel_chain_link"] = "Chain link {0}";
+            _english["duel_chain_resolving"] = "Resolving chain link {0}";
+            _english["duel_chain_resolving_named"] = "Resolving chain link {0}: {1}";
 
             // ===== DUEL: FIELD NAVIGATION =====
             _english["duel_nav_hint"] = "Press an arrow key or zone hotkey to start navigating";
@@ -394,7 +615,8 @@ namespace DuelLinksAccess
             _english["duel_card_read_error"] = "Could not read card";
 
             // ===== DUEL: FIELD SUMMARY =====
-            _english["duel_field_summary"] = "Hand {0}. Your field: {1} monsters, {2} spells. Your grave {3}. Opponent: {4} monsters, {5} spells. Opponent grave {6}.";
+            _english["duel_field_summary"] = "Hand {0}. Your field: {1} monsters, {2} spells. Your grave {3}. Opponent: {4} monsters, {5} spells. Opponent grave {6}, hand {7}.";
+            _english["duel_field_summary_banished"] = "Banished: yours {0}, opponent {1}.";
             _english["duel_field_summary_error"] = "Could not read field";
 
             // ===== DUEL: CARD ACTIONS =====
@@ -418,7 +640,6 @@ namespace DuelLinksAccess
             // ===== DUEL: TARGET SELECTION =====
             _english["duel_select_target"] = "Select attack target";
             _english["duel_target_cancelled"] = "Attack cancelled";
-            _english["duel_direct_attack"] = "Direct attack";
 
             // ===== DUEL: CARD SELECTION (tribute, material, etc.) =====
             _english["duel_card_select_prompt"] = "{0}. {1} choices. Left right to navigate, Enter to select.";
@@ -431,9 +652,14 @@ namespace DuelLinksAccess
             _english["duel_emo_list_single"] = "Select a card. {0} choices. Left right to navigate, Enter to select.";
             _english["duel_emo_list_multi"] = "Select cards. {0} choices, pick up to {1}. Left right to navigate, Enter to toggle, Space to confirm.";
             _english["duel_emo_list_view"] = "Card list, {0} cards. Left right to review, Enter to choose a card to add, Space to continue.";
+            _english["duel_emo_list_changed"] = "{0} cards";
             _english["duel_emo_list_confirmed"] = "Confirmed";
             _english["duel_emo_list_toggled"] = "{0} selected of {1}";
             _english["duel_emo_list_need_more"] = "Need at least {0} selected";
+            _english["duel_emo_list_choose_action"] = "{0}. Choose an action. Up down to change, Enter to confirm, Escape to go back.";
+            _english["duel_emo_list_command_item"] = "{0}, {1} of {2}";
+            _english["duel_emo_list_command_done"] = "{0}: {1}";
+            _english["duel_emo_list_back_to_cards"] = "Back to card list";
             _english["duel_action_cancelled"] = "Cancelled";
             _english["duel_cannot_cancel"] = "Cannot cancel";
 
@@ -454,6 +680,17 @@ namespace DuelLinksAccess
             _english["duel_effect_single"] = "{0} {1} Enter to confirm, Escape to cancel.";
             _english["duel_effect_confirmed"] = "Effect confirmed";
             _english["duel_effect_cancelled"] = "Cancelled";
+
+            // ===== DUEL: MAXIMUM MONSTER, DECLARATION, SELECTION COUNTERS =====
+            _english["duel_max_effect_intro"] = "{0} Left and right to choose, Enter to confirm, Escape to cancel.";
+            _english["duel_max_effect_item"] = "{0}, {1} of {2}. {3}";
+            _english["duel_max_effect_unavailable"] = "This effect cannot be used now.";
+            _english["duel_declare_intro"] = "{0} Press F to search by name, or D for the cards in your deck.";
+            _english["duel_declare_field"] = "Card name";
+            _english["duel_declare_deck"] = "Cards in your deck";
+            _english["duel_declare_no_results"] = "No cards found. Press F to search again.";
+            _english["duel_ritual_level"] = "{0} Level total {1} of {2}.";
+            _english["duel_ritual_atk"] = "{0} ATK total {1} of {2}.";
 
             // ===== DUEL: PHASE ADVANCEMENT =====
             _english["duel_advancing_phase"] = "Moving to {0}";
@@ -487,6 +724,16 @@ namespace DuelLinksAccess
             _english["deck_chara_group"] = "{0}, deck group";
             _english["deck_slot_owner"] = "{0}: {1}";
             _english["deck_slot_empty"] = "Empty deck slot";
+            _english["deck_slot_new"] = "New deck";
+            _english["deck_structure_group"] = "Structure Decks";
+            _english["deck_tag_chara_deck"] = "Character Deck";
+            _english["deck_tag_in_use"] = "in use";
+            _english["deck_tag_invalid"] = "can't be used in duels";
+            _english["deck_tag_locked"] = "locked";
+            _english["deck_tag_not_owned"] = "not owned";
+            _english["card_kind_spell"] = "Spell";
+            _english["card_kind_trap"] = "Trap";
+            _english["deck_tag_favorite"] = "favorite";
             _english["deck_saved"] = "Deck saved";
             _english["deck_operation_error"] = "Operation failed";
             _english["deck_level"] = "Level";
@@ -513,6 +760,62 @@ namespace DuelLinksAccess
 
             // ===== DECK ACCESSORIES (sleeve / mat / ace card) =====
             _english["deck_edit_accessories_opening"] = "Opening deck accessories";
+            _english["deck_copy_unavailable"] = "This deck can't be copied";
+
+            // Text fields (TextEntry): typed with the mod, written on Enter
+            _english["text_entry_start"] = "{0}, edit text. Type, then Enter to confirm, Escape to cancel.";
+            _english["text_entry_start_value"] = "{0}, edit text, current text {1}. Type, then Enter to confirm, Escape to cancel, Backspace deletes.";
+            _english["text_entry_cancelled"] = "Edit cancelled";
+            _english["text_entry_deleted"] = "{0} deleted";
+            _english["text_entry_full"] = "Maximum length reached";
+            _english["text_entry_empty"] = "empty";
+            _english["text_entry_space"] = "space";
+            _english["text_entry_done"] = "Text set: {0}";
+            _english["text_entry_done_empty"] = "Text cleared";
+            _english["text_entry_failed"] = "Could not set the text";
+            _english["dialog_field"] = "{0}, text field, {1}";
+
+            // Card filter dialog and the deck editor's filter and sort list
+            // Home events pane (HomeHandler.Events.cs)
+            _english["home_events_pane"] = "Events: {0} items. Backspace returns to the map.";
+            _english["home_events_closed"] = "Back to the map";
+            _english["home_events_back"] = "Back to the map";
+            _english["home_events_tab_badge"] = "{0}, {1} new";
+            _english["home_events_kind_event"] = "Event";
+            _english["home_events_kind_campaign"] = "Campaign";
+
+            // Login card pick (LoginCardTurnHandler)
+            _english["logincard_intro"] = "Pick a card: {0} face-down cards. Left and right to choose, Enter to turn it over.";
+            _english["logincard_card"] = "Card {0} of {1}, face down";
+            _english["logincard_turning"] = "Turning card {0}";
+            _english["logincard_result"] = "{0}. Press Enter to continue.";
+
+            // Pack opening (OpenPackHandler)
+            _english["openpack_intro"] = "Pack opening. Enter taps the screen: opens the pack, then shows the next card. S skips to the list of all cards. V card details, L cards so far.";
+            _english["openpack_card"] = "Card {0} of {1}: {2}";
+            _english["openpack_new"] = "new";
+            _english["openpack_done"] = "All cards revealed. Press Enter to continue.";
+            _english["openpack_tap_no_effect"] = "Nothing happened. Press Enter again, or S to skip to the card list.";
+            _english["openpack_no_card"] = "No card shown yet";
+            _english["openpack_skipping"] = "Skipping to the card list";
+            _english["openpack_revealed"] = "{0} cards: {1}";
+
+            _english["selkira_placed"] = "{0}, place {1}";
+            _english["selkira_unplaced"] = "{0}, not placed yet";
+            _english["filter_item_checked"] = "{0}, checked";
+            _english["filter_item_unchecked"] = "{0}, not checked";
+            _english["filter_atk_min"] = "ATK minimum";
+            _english["filter_atk_max"] = "ATK maximum";
+            _english["filter_def_min"] = "DEF minimum";
+            _english["filter_def_max"] = "DEF maximum";
+            _english["filter_menu_open"] = "Filter and sort, F or Backspace to close. {0}";
+            _english["filter_menu_closed"] = "Filter and sort closed";
+            _english["filter_menu_detailed"] = "Detailed filter";
+            _english["filter_menu_search"] = "Text search";
+            _english["filter_menu_order_asc"] = "Order: ascending";
+            _english["filter_menu_order_desc"] = "Order: descending";
+            _english["filter_menu_clear"] = "Clear all filters";
+            _english["filter_menu_clear_none"] = "Clear all filters, no filters set";
             _english["accessory_sleeve"] = "Card sleeve: {0}";
             _english["accessory_mat"] = "Game mat: {0}";
             _english["accessory_ace"] = "Ace card: {0}";
@@ -564,9 +867,26 @@ namespace DuelLinksAccess
 
             // ===== CARD CATALOG (CONVERSION) =====
             _english["catalog_entered"] = "Card catalog. Left right to browse, C for description, Tab for filters and menu, B to open batch conversion.";
+            // Skill List (Duel Studio)
+            _english["skill_list_intro"] = "Skill list, {0} skills. Up down to browse, V for characters, Enter for details, Tab for sort and filter.";
+            _english["skill_list_count"] = "{0} skills";
+            _english["skill_zone_menu"] = "Menu. Sort and filter. Tab to return to skills.";
+            _english["skill_unknown"] = "Skill {0}";
+            _english["skill_tag_speed"] = "Speed Duel";
+            _english["skill_tag_rush"] = "Rush Duel";
+            _english["skill_tag_both"] = "Speed and Rush Duel";
+            _english["skill_owned"] = "owned";
+            _english["skill_not_owned"] = "not owned";
+            _english["skill_charas"] = "used by {0}";
+            _english["skill_charas_none"] = "no character";
+            _english["skill_open_failed"] = "Could not open the skill details";
             _english["catalog_zone_menu"] = "Menu. Filters, sort and search. Tab to return to cards.";
             _english["catalog_card_count"] = "{0} cards in catalog";
             _english["catalog_no_cards"] = "No cards in catalog";
+            _english["chronicle_empty_slot"] = "Empty slot {0}";
+            _english["chronicle_add_slots"] = "Add storage slots";
+            _english["chronicle_slot_count"] = "{0} of {1} storage slots used";
+            _english["chronicle_add_failed"] = "Could not open the add slots dialog";
             _english["catalog_own_count"] = "you have {0}";
             _english["catalog_convertible"] = "can be converted";
             _english["catalog_not_convertible"] = "not convertible";
