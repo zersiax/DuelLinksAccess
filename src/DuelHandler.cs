@@ -13,6 +13,7 @@ namespace DuelLinksAccess
     ///   V — Re-read current card (verbose)
     ///   F — Field summary
     ///   P — Advance phase
+    ///   K — Access or activate your skill (Shift+K reads opponent's revealed skill)
     ///   I — Status (LP, phase, turn)
     ///   J — Toggle event log browsing
     ///   Space — Retry automatic draw during Draw Phase
@@ -103,6 +104,7 @@ namespace DuelLinksAccess
                     _eventLog.Clear();
                     _fieldNav.Reset();
                     _automaticDraw.Reset();
+                    ResetSkillState();
                     _tutorialArrowAnnounced = false;
                     _tutorialArrowDismissAttempted = false;
                     DuelEventAnnouncer.Reset();
@@ -118,6 +120,7 @@ namespace DuelLinksAccess
                 _duelResultScanned = false;
                 _duelEndMessage = null;
                 ResetPrompts();
+                ResetSkillState();
                 _yesNoDialogAnnounced = false;
                 _lastYesNoText = "";
                 _yesNoCooldown = 0f;
@@ -193,6 +196,11 @@ namespace DuelLinksAccess
                 }
             }
 
+            // Skill confirmation dialog (SkillDialogViewController) — two-step
+            // activation opened by pressing K. Handled directly here so
+            // DialogHandler does not delay or duplicate announcements.
+            if (HandleSkillDialog()) return;
+
             // Duel yes/no dialog (DuelCommonDialog) — tribute summon confirmation, etc.
             // This is NOT a standard VC/Htjson dialog, it's a MonoBehaviour inside the duel.
             if (HandleDuelYesNoDialog()) return;
@@ -257,7 +265,7 @@ namespace DuelLinksAccess
                     _fieldNav.ProcessNonConflictingInput();
             }
 
-            ProcessDuelKeys();
+            ProcessDuelKeys(dialogActive);
         }
 
         #endregion
@@ -292,8 +300,11 @@ namespace DuelLinksAccess
             }
         }
 
-        private void ProcessDuelKeys()
+        private void ProcessDuelKeys(bool dialogActive)
         {
+            if (ProcessSkillKey(dialogActive))
+                return;
+
             if (IsAutomaticDrawEligible()
                 && InputManager.TryConsumeKeyDown(KeyCode.Space))
             {
@@ -851,29 +862,40 @@ namespace DuelLinksAccess
 
                     string info = StripText(dlg.infoText);
                     string eff = StripText(dlg.effectText);
+                    bool canCancel = SelectEffectPolicy.CanCancel(SafeCancelIdx(dlg));
+                    bool canConfirm = CanConfirmSelectEffect(dlg);
+                    string prompt = count > 1
+                        ? Loc.Get(
+                            canCancel ? "duel_effect_intro" : "duel_effect_intro_mandatory",
+                            info, _selEffIndex + 1, count, eff)
+                        : Loc.Get(
+                            canCancel ? "duel_effect_single" : "duel_effect_single_mandatory",
+                            info, eff);
+                    if (!canConfirm)
+                        prompt += " " + Loc.Get("duel_effect_unavailable");
                     NotePromptOpen(info);
-                    ScreenReader.SayQueued(count > 1
-                        ? Loc.Get("duel_effect_intro", info, _selEffIndex + 1, count, eff)
-                        : Loc.Get("duel_effect_single", info, eff));
+                    ScreenReader.SayQueued(prompt);
                 }
                 KeepPromptOpen();
 
-                // Up = previous effect
+                // Up / Left = previous effect
                 if (count > 1
-                    && InputManager.TryConsumeKeyDownOrRepeat(KeyCode.UpArrow))
+                    && (InputManager.TryConsumeKeyDownOrRepeat(KeyCode.UpArrow)
+                        || InputManager.TryConsumeKeyDownOrRepeat(KeyCode.LeftArrow)))
                 {
-                    _selEffIndex = (_selEffIndex - 1 + count) % count;
-                    SelectEffectTab(tabs, _selEffIndex);
+                    _selEffIndex = SelectEffectPolicy.StepIndex(_selEffIndex, count, -1);
+                    SelectEffectTab(dlg, tabs, _selEffIndex);
                     AnnounceEffect(dlg, tabs);
                     return true;
                 }
 
-                // Down = next effect
+                // Down / Right = next effect
                 if (count > 1
-                    && InputManager.TryConsumeKeyDownOrRepeat(KeyCode.DownArrow))
+                    && (InputManager.TryConsumeKeyDownOrRepeat(KeyCode.DownArrow)
+                        || InputManager.TryConsumeKeyDownOrRepeat(KeyCode.RightArrow)))
                 {
-                    _selEffIndex = (_selEffIndex + 1) % count;
-                    SelectEffectTab(tabs, _selEffIndex);
+                    _selEffIndex = SelectEffectPolicy.StepIndex(_selEffIndex, count, 1);
+                    SelectEffectTab(dlg, tabs, _selEffIndex);
                     AnnounceEffect(dlg, tabs);
                     return true;
                 }
@@ -883,6 +905,14 @@ namespace DuelLinksAccess
                     || InputManager.TryConsumeKeyDown(KeyCode.KeypadEnter)
                     || InputManager.TryConsumeKeyDown(KeyCode.Space))
                 {
+                    if (!CanConfirmSelectEffect(dlg))
+                    {
+                        DebugLogger.Log(LogCategory.Game, "DuelHandler",
+                            $"SelectEffectDialog: effect {_selEffIndex} (selectedIdx={SafeSelectedIdx(dlg)}) unavailable");
+                        ScreenReader.Say(Loc.Get("duel_effect_unavailable"));
+                        return true;
+                    }
+
                     DebugLogger.Log(LogCategory.Game, "DuelHandler",
                         $"SelectEffectDialog: OnClickOk() selectedIdx={SafeSelectedIdx(dlg)}");
                     dlg.OnClickOk();
@@ -893,9 +923,19 @@ namespace DuelLinksAccess
                     return true;
                 }
 
-                // Escape = cancel (game ignores it when the choice is mandatory)
-                if (InputManager.TryConsumeKeyDown(KeyCode.Escape))
+                // Escape / Backspace = cancel when allowed
+                if (InputManager.TryConsumeKeyDown(KeyCode.Escape)
+                    || InputManager.TryConsumeKeyDown(KeyCode.Backspace))
                 {
+                    int cancelIdx = SafeCancelIdx(dlg);
+                    if (!SelectEffectPolicy.CanCancel(cancelIdx))
+                    {
+                        DebugLogger.Log(LogCategory.Game, "DuelHandler",
+                            $"SelectEffectDialog: cancel blocked (cancelIdx={cancelIdx})");
+                        ScreenReader.Say(Loc.Get("duel_cannot_cancel"));
+                        return true;
+                    }
+
                     DebugLogger.Log(LogCategory.Game, "DuelHandler",
                         "SelectEffectDialog: OnClickCancel()");
                     dlg.OnClickCancel();
@@ -906,8 +946,9 @@ namespace DuelLinksAccess
                     return true;
                 }
 
-                // V = re-read the current effect
-                if (InputManager.TryConsumeKeyDown(KeyCode.V))
+                // V / Tab = re-read the current effect
+                if (InputManager.TryConsumeKeyDown(KeyCode.V)
+                    || InputManager.TryConsumeKeyDown(KeyCode.Tab))
                 {
                     AnnounceEffect(dlg, tabs);
                     return true;
@@ -924,7 +965,7 @@ namespace DuelLinksAccess
             }
         }
 
-        /// <summary>Announces the currently focused effect (number + description).</summary>
+        /// <summary>Announces the currently focused effect (number + description + availability).</summary>
         private void AnnounceEffect(Il2CppYgomGame.Duel.SelectEffectDialog dlg,
             System.Collections.Generic.List<GameObject> tabs)
         {
@@ -933,22 +974,99 @@ namespace DuelLinksAccess
             if (string.IsNullOrWhiteSpace(eff)
                 && _selEffIndex >= 0 && _selEffIndex < tabs.Count)
                 eff = LabelExtractor.GetLabel(tabs[_selEffIndex]);
-            ScreenReader.Say(Loc.Get("duel_effect_item",
-                _selEffIndex + 1, tabs.Count, eff));
+            string text = tabs.Count > 0
+                ? Loc.Get("duel_effect_item", _selEffIndex + 1, tabs.Count, eff)
+                : eff;
+            if (!CanConfirmSelectEffect(dlg))
+                text += " " + Loc.Get("duel_effect_unavailable");
+            ScreenReader.Say(text);
         }
 
         /// <summary>
-        /// Collects the effect tabs — active direct children of tabParent that
-        /// carry an interactive control. Order matches on-screen tab order.
+        /// Collects the effect tabs inside tabParent. In Duel Links, tabParent
+        /// holds a layout container whose descendants are the individual
+        /// YgomTabButton tabs (not direct children of tabParent). Searches
+        /// active descendants by control type before falling back to direct
+        /// active children.
         /// </summary>
         private static System.Collections.Generic.List<GameObject> GetEffectTabs(
             Il2CppYgomGame.Duel.SelectEffectDialog dlg)
         {
-            var list = new System.Collections.Generic.List<GameObject>();
+            var tabs = new System.Collections.Generic.List<GameObject>();
+            var seen = new System.Collections.Generic.HashSet<System.IntPtr>();
             try
             {
                 var parent = dlg.tabParent;
-                if (parent == null) return list;
+                if (parent == null) return tabs;
+
+                // 1. Individual YgomTabButton controls (standard Duel Links tab bar)
+                try
+                {
+                    var ygomTabs = parent.GetComponentsInChildren<
+                        Il2CppYgomSystem.UI.YgomTabButton>(false);
+                    for (int i = 0; ygomTabs != null && i < ygomTabs.Length; i++)
+                    {
+                        var t = ygomTabs[i];
+                        if (t == null || t.gameObject == null
+                            || !t.gameObject.activeInHierarchy) continue;
+                        if (seen.Add(t.gameObject.Pointer))
+                            tabs.Add(t.gameObject);
+                    }
+                }
+                catch { }
+                if (tabs.Count > 0) return tabs;
+
+                // 2. Individual YgomButton controls
+                try
+                {
+                    var ygomBtns = parent.GetComponentsInChildren<
+                        Il2CppYgomSystem.UI.YgomButton>(false);
+                    for (int i = 0; ygomBtns != null && i < ygomBtns.Length; i++)
+                    {
+                        var b = ygomBtns[i];
+                        if (b == null || b.gameObject == null
+                            || !b.gameObject.activeInHierarchy) continue;
+                        if (seen.Add(b.gameObject.Pointer))
+                            tabs.Add(b.gameObject);
+                    }
+                }
+                catch { }
+                if (tabs.Count > 0) return tabs;
+
+                // 3. Standard Unity Toggle / Button controls
+                try
+                {
+                    var toggles = parent.GetComponentsInChildren<
+                        UnityEngine.UI.Toggle>(false);
+                    for (int i = 0; toggles != null && i < toggles.Length; i++)
+                    {
+                        var t = toggles[i];
+                        if (t == null || t.gameObject == null
+                            || !t.gameObject.activeInHierarchy) continue;
+                        if (seen.Add(t.gameObject.Pointer))
+                            tabs.Add(t.gameObject);
+                    }
+                }
+                catch { }
+                if (tabs.Count > 0) return tabs;
+
+                try
+                {
+                    var buttons = parent.GetComponentsInChildren<
+                        UnityEngine.UI.Button>(false);
+                    for (int i = 0; buttons != null && i < buttons.Length; i++)
+                    {
+                        var b = buttons[i];
+                        if (b == null || b.gameObject == null
+                            || !b.gameObject.activeInHierarchy) continue;
+                        if (seen.Add(b.gameObject.Pointer))
+                            tabs.Add(b.gameObject);
+                    }
+                }
+                catch { }
+                if (tabs.Count > 0) return tabs;
+
+                // 4. Fallback: active direct children of tabParent
                 int n = parent.childCount;
                 for (int i = 0; i < n; i++)
                 {
@@ -956,49 +1074,139 @@ namespace DuelLinksAccess
                     if (child == null) continue;
                     var go = child.gameObject;
                     if (go == null || !go.activeSelf) continue;
-                    if (HasInteractive(go)) list.Add(go);
+                    if (seen.Add(go.Pointer))
+                        tabs.Add(go);
                 }
             }
             catch { }
-            return list;
-        }
-
-        /// <summary>True if the GO (or a descendant) has a Toggle or Button.</summary>
-        private static bool HasInteractive(GameObject go)
-        {
-            try { if (go.GetComponentInChildren<UnityEngine.UI.Toggle>(true) != null) return true; } catch { }
-            try { if (go.GetComponentInChildren<UnityEngine.UI.Button>(true) != null) return true; } catch { }
-            return false;
+            return tabs;
         }
 
         /// <summary>
         /// Selects effect tab <paramref name="index"/> by firing its own control,
-        /// so the game runs its native selection path (updates selectedIdx +
-        /// effectText). Toggles are preferred (tabs are usually radio toggles);
-        /// a Button click is the fallback.
+        /// so the game runs its native selection path (updates selectedIdx,
+        /// effectText, and OK button interactability).
         /// </summary>
         private static void SelectEffectTab(
-            System.Collections.Generic.List<GameObject> tabs, int index)
+            Il2CppYgomGame.Duel.SelectEffectDialog dlg,
+            System.Collections.Generic.List<GameObject> tabs,
+            int index)
         {
             if (index < 0 || index >= tabs.Count) return;
             var go = tabs[index];
             if (go == null) return;
+            int before = SafeSelectedIdx(dlg);
             try
             {
-                var toggle = go.GetComponentInChildren<UnityEngine.UI.Toggle>(true);
-                if (toggle != null) { toggle.isOn = true; return; }
+                var pointerData = new UnityEngine.EventSystems.PointerEventData(
+                    UnityEngine.EventSystems.EventSystem.current);
 
-                var btn = go.GetComponentInChildren<UnityEngine.UI.Button>(true);
-                if (btn != null) { btn.onClick.Invoke(); return; }
+                var ygomTab = go.GetComponent<Il2CppYgomSystem.UI.YgomTabButton>()
+                    ?? go.GetComponentInChildren<Il2CppYgomSystem.UI.YgomTabButton>(true);
+                if (ygomTab != null)
+                {
+                    ygomTab.OnPointerClick(pointerData);
+                    if (SafeSelectedIdx(dlg) != index && ygomTab.onClick != null)
+                        ygomTab.onClick.Invoke();
+                    if (SafeSelectedIdx(dlg) != index)
+                        ygomTab.OnSelectTab();
+                    DebugLogger.Log(LogCategory.Game, "DuelHandler",
+                        $"SelectEffectTab: YgomTabButton '{go.name}' {before} -> {SafeSelectedIdx(dlg)}");
+                    if (SafeSelectedIdx(dlg) == index) return;
+                }
+
+                var ygomBtn = go.GetComponent<Il2CppYgomSystem.UI.YgomButton>()
+                    ?? go.GetComponentInChildren<Il2CppYgomSystem.UI.YgomButton>(true);
+                if (ygomBtn != null)
+                {
+                    ygomBtn.OnPointerClick(pointerData);
+                    if (SafeSelectedIdx(dlg) != index && ygomBtn.onClick != null)
+                        ygomBtn.onClick.Invoke();
+                    DebugLogger.Log(LogCategory.Game, "DuelHandler",
+                        $"SelectEffectTab: YgomButton '{go.name}' {before} -> {SafeSelectedIdx(dlg)}");
+                    if (SafeSelectedIdx(dlg) == index) return;
+                }
+
+                var toggle = go.GetComponent<UnityEngine.UI.Toggle>()
+                    ?? go.GetComponentInChildren<UnityEngine.UI.Toggle>(true);
+                if (toggle != null)
+                {
+                    toggle.isOn = true;
+                    DebugLogger.Log(LogCategory.Game, "DuelHandler",
+                        $"SelectEffectTab: Toggle '{go.name}' {before} -> {SafeSelectedIdx(dlg)}");
+                    if (SafeSelectedIdx(dlg) == index) return;
+                }
+
+                var btn = go.GetComponent<UnityEngine.UI.Button>()
+                    ?? go.GetComponentInChildren<UnityEngine.UI.Button>(true);
+                if (btn != null)
+                {
+                    btn.onClick.Invoke();
+                    DebugLogger.Log(LogCategory.Game, "DuelHandler",
+                        $"SelectEffectTab: Button '{go.name}' {before} -> {SafeSelectedIdx(dlg)}");
+                    if (SafeSelectedIdx(dlg) == index) return;
+                }
+
+                UnityEngine.EventSystems.ExecuteEvents.Execute(
+                    go, pointerData,
+                    UnityEngine.EventSystems.ExecuteEvents.pointerClickHandler);
+                if (SafeSelectedIdx(dlg) != index)
+                {
+                    UnityEngine.EventSystems.ExecuteEvents.ExecuteHierarchy(
+                        go, pointerData,
+                        UnityEngine.EventSystems.ExecuteEvents.pointerClickHandler);
+                }
 
                 DebugLogger.Log(LogCategory.Game, "DuelHandler",
-                    $"SelectEffectTab: no interactive on tab {index} ('{go.name}')");
+                    $"SelectEffectTab: ExecuteEvents on '{go.name}' {before} -> {SafeSelectedIdx(dlg)}");
             }
             catch (System.Exception ex)
             {
                 DebugLogger.Log(LogCategory.Game, "DuelHandler",
                     $"SelectEffectTab error: {ex.Message}");
             }
+        }
+
+        private static bool CanConfirmSelectEffect(
+            Il2CppYgomGame.Duel.SelectEffectDialog dlg)
+        {
+            bool ok1Active = false, ok1Interactable = false;
+            bool ok2Active = false, ok2Interactable = false;
+            bool hasAny = false;
+            try
+            {
+                var ok1 = dlg.okButton;
+                if (ok1 != null)
+                {
+                    hasAny = true;
+                    ok1Active = ok1.gameObject != null && ok1.gameObject.activeInHierarchy;
+                    ok1Interactable = ok1.interactable;
+                }
+            }
+            catch { }
+
+            try
+            {
+                var ok2 = dlg.okButton2;
+                if (ok2 != null)
+                {
+                    hasAny = true;
+                    ok2Active = ok2.gameObject != null && ok2.gameObject.activeInHierarchy;
+                    ok2Interactable = ok2.interactable;
+                }
+            }
+            catch { }
+
+            return SelectEffectPolicy.CanConfirm(
+                ok1Active, ok1Interactable,
+                ok2Active, ok2Interactable,
+                hasAny);
+        }
+
+        /// <summary>Reads dlg.cancelIdx defensively (-1 on failure).</summary>
+        private static int SafeCancelIdx(Il2CppYgomGame.Duel.SelectEffectDialog dlg)
+        {
+            try { return dlg.cancelIdx; } catch { return -1; }
         }
 
         /// <summary>Reads dlg.selectedIdx defensively (-1 on failure).</summary>
@@ -1028,7 +1236,7 @@ namespace DuelLinksAccess
                 string info = StripText(dlg.infoText);
                 string eff = StripText(dlg.effectText);
                 int sel = SafeSelectedIdx(dlg);
-                int cancel = -1; try { cancel = dlg.cancelIdx; } catch { }
+                int cancel = SafeCancelIdx(dlg);
                 bool ok1 = false, ok2 = false;
                 try { ok1 = dlg.okButton != null && dlg.okButton.interactable; } catch { }
                 try { ok2 = dlg.okButton2 != null && dlg.okButton2.interactable; } catch { }
@@ -1045,11 +1253,22 @@ namespace DuelLinksAccess
                     var go = tabs[i];
                     string label = "?";
                     try { label = LabelExtractor.GetLabel(go); } catch { }
-                    bool hasToggle = false, hasButton = false;
-                    try { hasToggle = go.GetComponentInChildren<UnityEngine.UI.Toggle>(true) != null; } catch { }
-                    try { hasButton = go.GetComponentInChildren<UnityEngine.UI.Button>(true) != null; } catch { }
+                    var yt = go.GetComponent<Il2CppYgomSystem.UI.YgomTabButton>()
+                        ?? go.GetComponentInChildren<Il2CppYgomSystem.UI.YgomTabButton>(true);
+                    bool hasYgomTab = yt != null;
+                    bool tabSel = false, tabVis = false;
+                    if (yt != null)
+                    {
+                        try { tabSel = yt.isSelected; } catch { }
+                        try { tabVis = yt.isVisible; } catch { }
+                    }
+                    bool hasYgomBtn = false, hasToggle = false, hasButton = false;
+                    try { hasYgomBtn = go.GetComponent<Il2CppYgomSystem.UI.YgomButton>() != null; } catch { }
+                    try { hasToggle = go.GetComponent<UnityEngine.UI.Toggle>() != null; } catch { }
+                    try { hasButton = go.GetComponent<UnityEngine.UI.Button>() != null; } catch { }
                     DebugLogger.Log(LogCategory.Game, "DuelHandler",
                         $"[SelEff]   tab[{i}] name='{go.name}' label='{label}' "
+                        + $"ygomTab={hasYgomTab}(sel={tabSel},vis={tabVis}) ygomBtn={hasYgomBtn} "
                         + $"toggle={hasToggle} button={hasButton}");
                 }
             }

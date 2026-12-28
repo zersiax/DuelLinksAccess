@@ -127,6 +127,9 @@ namespace DuelLinksAccess
         /// </summary>
         public void Update()
         {
+            if (DuelHandler.IsSkillDialogActive)
+                return;
+
             if (GameStateTracker.CurrentScreen != GameScreen.Dialog)
             {
                 if (_lastDialogName != "")

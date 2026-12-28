@@ -33,6 +33,8 @@ namespace DuelLinksAccess
                 bool pop = PatchViewControllerManagerPop(harmony);
                 bool runEffect = PatchDuelClientRunEffect(harmony);
                 PatchDuelCommonDialogOpenYesNo(harmony);
+                PatchDuelClientSetAvailableSkill(harmony);
+                PatchDuelClientActivateSkill(harmony);
                 PatchUserTutorialDialog(harmony);
                 PatchTutorialManagerFetch(harmony);
                 PatchTutorialManagerNotificator(harmony);
@@ -162,6 +164,67 @@ namespace DuelLinksAccess
             catch (Exception ex)
             {
                 MelonLogger.Warning($"Failed to patch DuelCommonDialog.OpenYesNo: {ex.Message}");
+            }
+        }
+
+        // Optional: tracks local skill availability signals without speaking
+        // automatically, and captures skill activations for the duel feed and
+        // opponent skill privacy tracking.
+        private static void PatchDuelClientSetAvailableSkill(HarmonyLib.Harmony harmony)
+        {
+            try
+            {
+                var targetType = typeof(Il2CppYgomGame.Duel.DuelClient);
+                var targetMethod = AccessTools.Method(targetType, "InvokeSetAvailableSkill",
+                    new Type[] { typeof(int), typeof(int) });
+
+                if (targetMethod == null)
+                {
+                    MelonLogger.Warning("Could not find DuelClient.InvokeSetAvailableSkill(int,int)");
+                    return;
+                }
+
+                if (IsPatchedByOwner(targetMethod, harmony)) return;
+
+                var postfix = typeof(HarmonyPatches).GetMethod(
+                    nameof(SetAvailableSkill_Postfix),
+                    BindingFlags.Static | BindingFlags.NonPublic);
+
+                harmony.Patch(targetMethod, postfix: new HarmonyMethod(postfix));
+                DebugLogger.Log(LogCategory.State, "Harmony", "Patched DuelClient.InvokeSetAvailableSkill");
+            }
+            catch (Exception ex)
+            {
+                MelonLogger.Warning($"Failed to patch DuelClient.InvokeSetAvailableSkill: {ex.Message}");
+            }
+        }
+
+        private static void PatchDuelClientActivateSkill(HarmonyLib.Harmony harmony)
+        {
+            try
+            {
+                var targetType = typeof(Il2CppYgomGame.Duel.DuelClient);
+                var targetMethod = AccessTools.Method(targetType, "InvokeActivateSkill",
+                    new Type[] { typeof(int), typeof(int) });
+
+                if (targetMethod == null)
+                {
+                    MelonLogger.Warning("Could not find DuelClient.InvokeActivateSkill(int,int)");
+                    return;
+                }
+
+                if (IsPatchedByOwner(targetMethod, harmony)) return;
+
+                var postfix = typeof(HarmonyPatches).GetMethod(
+                    nameof(ActivateSkill_Postfix),
+                    BindingFlags.Static | BindingFlags.NonPublic);
+
+                harmony.Patch(targetMethod, postfix: new HarmonyMethod(postfix));
+                DebugLogger.Log(LogCategory.State, "Harmony", "Patched DuelClient.InvokeActivateSkill");
+            }
+            catch (Exception ex)
+            {
+                MelonLogger.Warning($"Failed to patch DuelClient.InvokeActivateSkill: {ex.Message}");
             }
         }
 
@@ -354,6 +417,32 @@ namespace DuelLinksAccess
             {
                 DebugLogger.Log(LogCategory.Handler, "DuelPatch",
                     $"OpenYesNo postfix error: {ex.Message}");
+            }
+        }
+
+        private static void SetAvailableSkill_Postfix(int player, int skillId)
+        {
+            try
+            {
+                DuelHandler.OnAvailableSkill(player, skillId);
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log(LogCategory.Handler, "DuelPatch",
+                    $"SetAvailableSkill postfix error: {ex.Message}");
+            }
+        }
+
+        private static void ActivateSkill_Postfix(int player, int skillId)
+        {
+            try
+            {
+                DuelHandler.OnSkillActivated(player, skillId);
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log(LogCategory.Handler, "DuelPatch",
+                    $"ActivateSkill postfix error: {ex.Message}");
             }
         }
 
