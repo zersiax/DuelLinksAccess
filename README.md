@@ -52,6 +52,8 @@ Press `F1` in the game to hear the complete current key list.
 - `L`: read life points
 - `F`: summarize field counts
 - `P`: advance phase
+- `K`: access or activate your skill
+- `Shift+K`: read opponent's revealed skill
 - `I`: read duel status
 - `J`: browse the event log
 - `Space` during Draw Phase: retry automatic draw if it was delayed
