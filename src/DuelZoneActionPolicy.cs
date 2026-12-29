@@ -1,5 +1,12 @@
 namespace DuelLinksAccess
 {
+    public enum DirectCommandOutcome
+    {
+        Pending,
+        Accepted,
+        Rejected,
+    }
+
     public static class DuelZoneActionPolicy
     {
         public static bool IsLocalMonster(
@@ -10,6 +17,78 @@ namespace DuelLinksAccess
         {
             return mainMonsterZone
                 || (sharedExtraMonsterZone && owner == localPlayer);
+        }
+
+        /// <summary>
+        /// In hollow-engine PvP duels, DLL_DuelGetAttackTargetMask can stay
+        /// non-zero even during Main Phase (to support drag-to-Battle-Phase
+        /// prompts) and on monsters that cannot attack. Only short-circuit
+        /// Enter straight into attack target selection during Battle Phase
+        /// for a face-up local monster in Attack Position.
+        /// </summary>
+        public static bool ShouldInjectPvpAttack(
+            bool isLocalMonster,
+            bool isEngineHollow,
+            bool isBattlePhaseInput,
+            bool isFaceUp,
+            bool isAttackPosition,
+            int attackTargetMask)
+        {
+            return isLocalMonster
+                && isEngineHollow
+                && isBattlePhaseInput
+                && isFaceUp
+                && isAttackPosition
+                && attackTargetMask != 0;
+        }
+
+        /// <summary>
+        /// When OnTapLocator fails to open CardCommand in a hollow-engine PvP
+        /// duel, allow a verified direct Action command for own Spell/Trap
+        /// zones and for face-up local monsters during Main Phase.
+        /// </summary>
+        public static bool ShouldTryHollowDirectAction(
+            bool isOwnSpellZone,
+            bool isLocalMonster,
+            bool isEngineHollow,
+            bool isMainPhaseInput,
+            bool isFaceUp)
+        {
+            if (!isEngineHollow) return false;
+            if (isOwnSpellZone) return true;
+            return isLocalMonster && isMainPhaseInput && isFaceUp;
+        }
+
+        /// <summary>
+        /// True when the locate belongs to one of the two shared Extra Monster
+        /// Zone slots (left = 5, right = 6).
+        /// </summary>
+        public static bool IsExtraMonsterLocate(int locate)
+        {
+            return locate == 5 || locate == 6;
+        }
+
+        /// <summary>
+        /// Evaluates the server/engine response after dispatching a direct
+        /// OnDoCardCommand (such as Extra Deck SummonSp or hollow-engine
+        /// field Action) when cmdMask is unavailable.
+        /// </summary>
+        public static DirectCommandOutcome EvaluateDirectCommandOutcome(
+            bool fieldActionEventFired,
+            bool promptOpened,
+            bool waitInputReceived,
+            bool waitInputMatchesBefore,
+            bool inputChangedToNonIdle)
+        {
+            if (fieldActionEventFired || promptOpened || inputChangedToNonIdle)
+                return DirectCommandOutcome.Accepted;
+            if (waitInputReceived)
+            {
+                return waitInputMatchesBefore
+                    ? DirectCommandOutcome.Rejected
+                    : DirectCommandOutcome.Accepted;
+            }
+            return DirectCommandOutcome.Pending;
         }
     }
 }

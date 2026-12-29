@@ -83,6 +83,12 @@ namespace DuelLinksAccess
         // flip, move, list/dialog prompt) so hollow-engine direct commands can
         // verify whether the server accepted them instead of blindly speaking.
         private static int _fieldActionVersion;
+        // Tracks WaitInput events so rejected direct commands (server bounces
+        // back to WaitInput(MainPhase) without firing a list/activation event)
+        // can be detected immediately.
+        private static int _waitInputVersion;
+        private static Il2CppYgomGame.Duel.Engine.MenuActType _lastWaitInputType
+            = Il2CppYgomGame.Duel.Engine.MenuActType.Null;
 
         #endregion
 
@@ -94,6 +100,8 @@ namespace DuelLinksAccess
         public static int CurrentTurnPlayer => _turnTracker.CurrentPlayer;
         public static int TurnNumber => _turnTracker.TurnNumber;
         public static int FieldActionVersion => _fieldActionVersion;
+        public static int WaitInputVersion => _waitInputVersion;
+        public static Il2CppYgomGame.Duel.Engine.MenuActType LastWaitInputType => _lastWaitInputType;
 
         /// <summary>Engine's current input-wait mode (BattlePhase, CheckChain, LockOn, etc.).</summary>
         public static Il2CppYgomGame.Duel.Engine.MenuActType InputType
@@ -705,6 +713,8 @@ namespace DuelLinksAccess
                     _faceDownBanished.Clear();
                     _faceTracker.Reset();
                     _fieldActionVersion = 0;
+                    _waitInputVersion = 0;
+                    _lastWaitInputType = Il2CppYgomGame.Duel.Engine.MenuActType.Null;
                     // Don't reset _lp — LifeSet fires BEFORE DuelStart with
                     // the starting values, and we want to keep them.
                     break;
@@ -796,6 +806,8 @@ namespace DuelLinksAccess
                 case Il2CppYgomGame.Duel.Engine.ViewType.WaitInput:
                     // Resumed duels never fire DuelStart, so set InDuel here too
                     if (!_inDuel) _inDuel = true;
+                    _lastWaitInputType = (Il2CppYgomGame.Duel.Engine.MenuActType)p1;
+                    _waitInputVersion++;
                     break;
             }
         }
@@ -811,6 +823,8 @@ namespace DuelLinksAccess
             _faceDownBanished.Clear();
             _faceTracker.Reset();
             _fieldActionVersion = 0;
+            _waitInputVersion = 0;
+            _lastWaitInputType = Il2CppYgomGame.Duel.Engine.MenuActType.Null;
             _lp[0] = -1;
             _lp[1] = -1;
         }

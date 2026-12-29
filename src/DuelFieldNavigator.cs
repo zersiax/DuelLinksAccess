@@ -239,6 +239,11 @@ namespace DuelLinksAccess
         // fallback instead of dead-ending on "No actions available".
         private bool _popupReadFailed;
 
+        // Prevents duplicate direct OnDoCardCommand dispatches while waiting
+        // for the PvP server to accept or reject a command (e.g. Extra Deck
+        // SummonSp or hollow-engine field Action).
+        private bool _directCommandPending;
+
         // Target selection state (attack targeting)
         private bool _awaitingTarget;
         private bool _useDirectCommand; // true = skip drag, use OnDoCardCommand(Attack)
@@ -345,6 +350,7 @@ namespace DuelLinksAccess
             _useDirectCommand = false;
             _inCardSelect = false;
             _selectLocations.Clear();
+            _directCommandPending = false;
             _emotionalList.Reset();
             _listCommands.Clear();
             CancelActionMenu();
@@ -1394,33 +1400,32 @@ namespace DuelLinksAccess
                     // PvP attack short-circuit: in PvP the engine's cmdMask
                     // is always 0 even for valid attackers, but
                     // DLL_DuelGetAttackTargetMask still returns the real
-                    // bitmask. Skip the popup-tap dance and go straight to
-                    // target selection. Only fires when the engine is hollow
-                    // — in single-player a cmdMask=0 on a monster genuinely
-                    // means "can't attack" (DEF position / already attacked)
-                    // and we must NOT inject Attack there.
+                    // bitmask. However, Duel Links also computes a non-zero
+                    // attackTargetMask during Main Phase (to support the
+                    // "Proceed to Battle Phase?" drag shortcut) and on set
+                    // monsters — injecting Attack outside Battle Phase
+                    // hijacks Enter on Main/Extra Monster Zone ignition
+                    // effects into bogus attack targeting. Only short-circuit
+                    // into attack during Battle Phase for a face-up ATK
+                    // monster; everything else falls through to the popup
+                    // flow below.
                     if (isLocalMonster && DuelState.IsEngineHollow)
                     {
-                        // Face-down monsters can't attack, but the engine's
-                        // attackTargetMask is computed per zone, not per card
-                        // state — it stays nonzero (0x80) on a SET monster,
-                        // and injecting Attack hijacks Enter into a bogus
-                        // direct attack ("Proceed to the Battle Phase?"
-                        // prompt, flip summon never offered — 2026-07-18 PvP
-                        // log). Set monsters must fall through to the popup
-                        // route below, where the game's own Flip Summon
-                        // button lives.
-                        bool faceDown = false;
+                        bool isBattlePhaseInput = DuelState.InputType
+                            == Il2CppYgomGame.Duel.Engine.MenuActType.BattlePhase;
+                        bool isFaceUp = false;
+                        bool isAttackPosition = false;
                         try
                         {
                             var snap = DuelState.GetFieldCard(
                                 player, locate, slotIndex);
-                            faceDown = snap.HasValue && !snap.Value.IsFaceUp;
+                            isFaceUp = snap.HasValue && snap.Value.IsFaceUp;
+                            isAttackPosition = snap.HasValue && snap.Value.IsAttack;
                         }
                         catch { }
 
                         int atkMask = 0;
-                        if (!faceDown)
+                        if (isBattlePhaseInput && isFaceUp && isAttackPosition)
                         {
                             try
                             {
@@ -1432,14 +1437,20 @@ namespace DuelLinksAccess
                         else
                         {
                             DebugLogger.Log(LogCategory.Game, "FieldNav",
-                                "PvP attack injection skipped: card is face-down " +
-                                "— using popup route for Flip Summon");
+                                $"PvP attack injection skipped: input={DuelState.InputType} " +
+                                $"faceUp={isFaceUp} atkPos={isAttackPosition} — using popup route");
                         }
 
-                        if (atkMask != 0)
+                        if (DuelZoneActionPolicy.ShouldInjectPvpAttack(
+                            isLocalMonster,
+                            isEngineHollow: true,
+                            isBattlePhaseInput,
+                            isFaceUp,
+                            isAttackPosition,
+                            atkMask))
                         {
                             DebugLogger.Log(LogCategory.Game, "FieldNav",
-                                $"PvP attack: cmdMask=0 but attackTargetMask=0x{atkMask:X} — " +
+                                $"PvP attack: cmdMask=0 and BattlePhase attackTargetMask=0x{atkMask:X} — " +
                                 $"injecting Attack and entering target selection");
                             ScreenReader.Say(Loc.Get("duel_cmd_attack"));
                             BeginTargetSelection(player, locate, slotIndex,
@@ -1595,8 +1606,10 @@ namespace DuelLinksAccess
 
             var cmdType = _commands[_cmdIndex].Type;
             int slotIndex = _zoneSlots[_navIndex];
-            int player = GetZonePlayer(_currentZone);
             int locate = _zoneLocates[_navIndex];
+            int player = _currentZone == Zone.ExtraMonster
+                ? GetEMZOwner(locate)
+                : GetZonePlayer(_currentZone);
 
             // Capture the PvP-popup ref before CancelActionMenu clears it.
             // We'll need it below to fire OnCommand directly.
@@ -1856,14 +1869,7 @@ namespace DuelLinksAccess
             if (InputManager.TryConsumeKeyDown(KeyCode.Escape))
             {
                 _awaitingTarget = false;
-                // Return cursor to attacker's position
-                _currentZone = Zone.MyMonster;
-                _currentRow = RowMyMonster;
-                int atkCol = Array.IndexOf(MonsterLocates, _attackerLocate);
-                _currentCol = atkCol >= 0 ? atkCol : 0;
-                _rememberedCol = _currentCol;
-                _navIndex = _currentCol;
-                _inSideZone = false;
+                RestoreCursorToAttacker();
                 ScreenReader.Say(Loc.Get("duel_target_cancelled"));
                 return true;
             }
@@ -1909,15 +1915,9 @@ namespace DuelLinksAccess
             int targetLocate = (!directAttack && _zoneLocates.Count > 0)
                 ? _zoneLocates[_navIndex] : 0;
 
-            // Return cursor to player's monster zone after attack
-            _currentZone = Zone.MyMonster;
-            _currentRow = RowMyMonster;
-            // Restore to attacker's column
-            int atkCol = Array.IndexOf(MonsterLocates, _attackerLocate);
-            _currentCol = atkCol >= 0 ? atkCol : 0;
-            _rememberedCol = _currentCol;
-            _navIndex = _currentCol;
-            _inSideZone = false;
+            // Return cursor to attacker's zone after attack (handles both main
+            // monster slots and shared Extra Monster Zone slots).
+            RestoreCursorToAttacker();
 
             if (_useDirectCommand)
             {
@@ -1936,6 +1936,28 @@ namespace DuelLinksAccess
             MelonCoroutines.Start(AttackDragSequence(
                 _attackerPlayer, _attackerLocate, _attackerSlot,
                 directAttack, targetLocate, targetSlot));
+        }
+
+        /// <summary>Restores field cursor to the attacking monster's row and column.</summary>
+        private void RestoreCursorToAttacker()
+        {
+            if (DuelZoneActionPolicy.IsExtraMonsterLocate(_attackerLocate))
+            {
+                _currentZone = Zone.ExtraMonster;
+                _currentRow = RowExtraMonster;
+                int emzCol = Array.IndexOf(EMZLocates, _attackerLocate);
+                _currentCol = emzCol >= 0 ? emzCol : 0;
+            }
+            else
+            {
+                _currentZone = Zone.MyMonster;
+                _currentRow = RowMyMonster;
+                int atkCol = Array.IndexOf(MonsterLocates, _attackerLocate);
+                _currentCol = atkCol >= 0 ? atkCol : 0;
+            }
+            _rememberedCol = _currentCol;
+            _navIndex = _currentCol;
+            _inSideZone = false;
         }
 
         /// <summary>
@@ -2195,6 +2217,10 @@ namespace DuelLinksAccess
         public bool CheckForEmotionalList()
         {
             if (_emotionalList.IsActive) return true;
+            // While a direct command (e.g. Extra Deck SummonSp) is awaiting
+            // confirmation, let TryVerifiedDirectFieldCommand announce the
+            // action verb first before EnterEmotionalList queues the list.
+            if (_directCommandPending) return false;
 
             try
             {
@@ -3956,13 +3982,23 @@ namespace DuelLinksAccess
             }
 
             int slotIndex = _zoneSlots[_navIndex];
-            int player = GetZonePlayer(_currentZone);
             int locate = _zoneLocates[_navIndex];
+            Zone tappedZone = _currentZone;
+            int player = tappedZone == Zone.ExtraMonster
+                ? GetEMZOwner(locate)
+                : GetZonePlayer(tappedZone);
+            bool isLocalMonster = DuelZoneActionPolicy.IsLocalMonster(
+                tappedZone == Zone.MyMonster,
+                tappedZone == Zone.ExtraMonster,
+                player,
+                PlayerMe);
 
             // Extra Deck: OnTapLocator(player, 14, slot) doesn't produce a
             // CardCommand popup (same family as TurnAtk/TurnDef/Reverse). Skip
-            // the 30-frame popup wait and fire SummonSp directly. Material
-            // selection happens downstream via EmotionalList.
+            // the popup wait and fire SummonSp directly, but wait for the
+            // server/engine to either open the summon picker or bounce back to
+            // MainPhase so we report "No actions available" instead of blindly
+            // repeating "Special summon" / "Your move" when nothing is summonable.
             if (locate == LocateExtra)
             {
                 if (DuelState.GetFieldCard(player, locate, slotIndex) == null)
@@ -3971,16 +4007,19 @@ namespace DuelLinksAccess
                     yield break;
                 }
 
-                var worker = client.worker2d;
-                if (worker != null)
-                {
-                    DebugLogger.Log(LogCategory.Game, "FieldNav",
-                        $"Extra Deck: OnDoCardCommand(SummonSp) for ({player}, {locate}, {slotIndex})");
-                    ScreenReader.Say(Loc.Get("duel_cmd_special_summon"));
-                    DuelEventAnnouncer.ArmLocalSeatCapture();
-                    worker.OnDoCardCommand(player, locate, slotIndex,
-                        Il2CppYgomGame.Duel.Engine.CommandType.SummonSp);
-                }
+                yield return WaitForInputOpen(client);
+                yield return TryVerifiedDirectFieldCommand(
+                    client,
+                    tappedZone,
+                    player,
+                    locate,
+                    slotIndex,
+                    Il2CppYgomGame.Duel.Engine.CommandType.SummonSp,
+                    acceptedLocKey: "duel_cmd_special_summon",
+                    alwaysAnnounceOnAccept: true,
+                    isFaceUp: true,
+                    isAttack: false,
+                    inputBefore: DuelState.InputType);
                 yield break;
             }
 
@@ -3995,31 +4034,252 @@ namespace DuelLinksAccess
             if (!_popupReadFailed)
                 yield break;
 
-            // Hollow-engine duels (2026-07-16 Wave Scramble log): OnTapLocator
-            // is engine-addressed and no-ops when the engine has no card data
-            // — the popup never opens for the player's own set spell/trap.
-            // The engine-live path activates the same card state via a direct
-            // OnDoCardCommand(Action) (verified working on an identical set
-            // Polymerization in the same session), so fire that as fallback.
-            // An illegal Action is ignored by the game — same net result as
-            // the old dead end.
-            if (_currentZone == Zone.MySpell && DuelState.IsEngineHollow)
+            bool isFaceUp = false;
+            bool isAttack = false;
+            try
             {
-                var worker = client.worker2d;
-                if (worker != null)
-                {
-                    MelonLoader.MelonLogger.Msg(
-                        $"[FieldNav] Popup no-show on own S/T with hollow engine — " +
-                        $"direct OnDoCardCommand(Action) for ({player}, {locate}, {slotIndex})");
-                    ScreenReader.Say(Loc.Get("duel_cmd_activate"));
-                    DuelEventAnnouncer.ArmLocalSeatCapture();
-                    worker.OnDoCardCommand(player, locate, slotIndex,
-                        Il2CppYgomGame.Duel.Engine.CommandType.Action);
-                    yield break;
-                }
+                var snap = DuelState.GetFieldCard(player, locate, slotIndex);
+                isFaceUp = snap.HasValue && snap.Value.IsFaceUp;
+                isAttack = snap.HasValue && snap.Value.IsAttack;
+            }
+            catch { }
+
+            var inputBefore = DuelState.InputType;
+            bool isMainPhaseInput = inputBefore
+                == Il2CppYgomGame.Duel.Engine.MenuActType.MainPhase;
+
+            // Hollow-engine duels: OnTapLocator can no-op for own S/T cards
+            // (and field monster effects) when the local engine has no card
+            // data. Try direct OnDoCardCommand(Action) and verify whether the
+            // game actually accepts it instead of blindly announcing "Activate"
+            // when a set trap or monster cannot legally activate right now.
+            if (DuelZoneActionPolicy.ShouldTryHollowDirectAction(
+                isOwnSpellZone: tappedZone == Zone.MySpell,
+                isLocalMonster,
+                isEngineHollow: DuelState.IsEngineHollow,
+                isMainPhaseInput,
+                isFaceUp))
+            {
+                yield return TryVerifiedDirectFieldCommand(
+                    client,
+                    tappedZone,
+                    player,
+                    locate,
+                    slotIndex,
+                    Il2CppYgomGame.Duel.Engine.CommandType.Action,
+                    acceptedLocKey: "duel_cmd_activate",
+                    alwaysAnnounceOnAccept: false,
+                    isFaceUp,
+                    isAttack,
+                    inputBefore);
+                yield break;
             }
 
+            MelonLoader.MelonLogger.Msg(
+                $"[FieldNav] Field popup no-show without direct Action fallback: " +
+                $"zone={tappedZone} ({player}, {locate}, {slotIndex}) " +
+                $"faceUp={isFaceUp} atk={isAttack} input={inputBefore}");
             ScreenReader.Say(Loc.Get("duel_no_actions"));
+        }
+
+        /// <summary>
+        /// Dispatches OnDoCardCommand(command) on a field/Extra Deck card when
+        /// cmdMask is unavailable, then waits briefly for the server/engine to
+        /// accept (RunList/RunEffect, prompt opened, or different WaitInput) or
+        /// reject (server bounces back to WaitInput with the same idle phase,
+        /// or timeout elapses). Announces "No actions available" on rejection
+        /// and suppresses the stale "Your move" cue.
+        /// </summary>
+        private IEnumerator TryVerifiedDirectFieldCommand(
+            Il2CppYgomGame.Duel.DuelClient client,
+            Zone zone,
+            int player,
+            int locate,
+            int slotIndex,
+            Il2CppYgomGame.Duel.Engine.CommandType command,
+            string acceptedLocKey,
+            bool alwaysAnnounceOnAccept,
+            bool isFaceUp,
+            bool isAttack,
+            Il2CppYgomGame.Duel.Engine.MenuActType inputBefore)
+        {
+            if (_directCommandPending)
+                yield break;
+
+            var worker = client?.worker2d;
+            if (worker == null)
+            {
+                ScreenReader.Say(Loc.Get("duel_no_actions"));
+                yield break;
+            }
+
+            _directCommandPending = true;
+            try
+            {
+                int versionBefore = DuelState.FieldActionVersion;
+                int waitBefore = DuelState.WaitInputVersion;
+                var promptBaseline = CapturePromptBaseline(worker);
+                float timeoutSeconds = DuelState.IsEngineHollow ? 1.5f : 0.35f;
+                float startTime = UnityEngine.Time.unscaledTime;
+
+                MelonLoader.MelonLogger.Msg(
+                    $"[FieldNav] Direct OnDoCardCommand({command}) " +
+                    $"(zone={zone}, p={player}, loc={locate}, slot={slotIndex}, " +
+                    $"faceUp={isFaceUp}, atk={isAttack}, input={inputBefore})");
+
+                DuelEventAnnouncer.ArmLocalSeatCapture();
+                try
+                {
+                    worker.OnDoCardCommand(player, locate, slotIndex, command);
+                }
+                catch (Exception ex)
+                {
+                    MelonLoader.MelonLogger.Msg(
+                        $"[FieldNav] Direct OnDoCardCommand({command}) threw: {ex.Message}");
+                    ScreenReader.Say(Loc.Get("duel_no_actions"));
+                    yield break;
+                }
+
+                int frame = 0;
+                while ((UnityEngine.Time.unscaledTime - startTime) < timeoutSeconds)
+                {
+                    yield return null;
+                    frame++;
+
+                    bool versionChanged = DuelState.FieldActionVersion != versionBefore;
+                    bool promptOpened = HasNewFieldActionPrompt(worker, promptBaseline);
+                    bool waitReceived = DuelState.WaitInputVersion != waitBefore;
+                    bool waitMatchesBefore = waitReceived
+                        && DuelState.LastWaitInputType == inputBefore;
+                    var inputNow = DuelState.InputType;
+                    bool inputChangedToNonIdle = inputNow != inputBefore
+                        && inputNow != Il2CppYgomGame.Duel.Engine.MenuActType.Null;
+
+                    var outcome = DuelZoneActionPolicy.EvaluateDirectCommandOutcome(
+                        versionChanged,
+                        promptOpened,
+                        waitReceived,
+                        waitMatchesBefore,
+                        inputChangedToNonIdle);
+
+                    if (outcome == DirectCommandOutcome.Accepted)
+                    {
+                        MelonLoader.MelonLogger.Msg(
+                            $"[FieldNav] Direct OnDoCardCommand({command}) accepted after {frame} frames " +
+                            $"(versionChanged={versionChanged}, waitReceived={waitReceived}, " +
+                            $"input={inputBefore}->{inputNow}, prompt={promptOpened})");
+                        if (alwaysAnnounceOnAccept || (!versionChanged && !promptOpened))
+                            ScreenReader.Say(Loc.Get(acceptedLocKey));
+                        yield break;
+                    }
+
+                    if (outcome == DirectCommandOutcome.Rejected)
+                    {
+                        MelonLoader.MelonLogger.Msg(
+                            $"[FieldNav] Direct OnDoCardCommand({command}) rejected after {frame} frames " +
+                            $"(returned to WaitInput={DuelState.LastWaitInputType}) — reporting no actions");
+                        DuelEventAnnouncer.SuppressPendingYourMove();
+                        ScreenReader.Say(Loc.Get("duel_no_actions"));
+                        yield break;
+                    }
+                }
+
+                MelonLoader.MelonLogger.Msg(
+                    $"[FieldNav] Direct OnDoCardCommand({command}) timed out with no response for " +
+                    $"({player}, {locate}, {slotIndex}) — reporting no actions");
+                DuelEventAnnouncer.SuppressPendingYourMove();
+                ScreenReader.Say(Loc.Get("duel_no_actions"));
+            }
+            finally
+            {
+                _directCommandPending = false;
+            }
+        }
+
+        private readonly record struct PromptBaseline(
+            bool SelectCardLocationOpen,
+            bool SelectEffectOpen,
+            bool EmotionalListOpen,
+            string YesNoText);
+
+        private static PromptBaseline CapturePromptBaseline(
+            Il2CppYgomGame.Duel.RunEffectWorker2D worker)
+        {
+            return new PromptBaseline(
+                IsSelectCardLocationPromptOpen(worker),
+                IsSelectEffectPromptOpen(worker),
+                IsEmotionalListPromptOpen(),
+                GetActiveYesNoText(worker));
+        }
+
+        private static bool HasNewFieldActionPrompt(
+            Il2CppYgomGame.Duel.RunEffectWorker2D worker,
+            PromptBaseline baseline)
+        {
+            if (worker == null) return false;
+            if (!baseline.SelectCardLocationOpen && IsSelectCardLocationPromptOpen(worker))
+                return true;
+            if (!baseline.SelectEffectOpen && IsSelectEffectPromptOpen(worker))
+                return true;
+            if (!baseline.EmotionalListOpen && IsEmotionalListPromptOpen())
+                return true;
+
+            string yesNoText = GetActiveYesNoText(worker);
+            if (!string.IsNullOrEmpty(yesNoText) && yesNoText != baseline.YesNoText)
+                return true;
+
+            return false;
+        }
+
+        private static bool IsSelectCardLocationPromptOpen(
+            Il2CppYgomGame.Duel.RunEffectWorker2D worker)
+        {
+            try { return worker != null && worker.IsOpenSelectCardLocation(); }
+            catch { return false; }
+        }
+
+        private static bool IsSelectEffectPromptOpen(
+            Il2CppYgomGame.Duel.RunEffectWorker2D worker)
+        {
+            try
+            {
+                var selEff = worker?.selEffDialog;
+                return selEff?.content != null && selEff.content.activeInHierarchy;
+            }
+            catch { return false; }
+        }
+
+        private static string GetActiveYesNoText(
+            Il2CppYgomGame.Duel.RunEffectWorker2D worker)
+        {
+            try
+            {
+                var yesNo = worker?.yesnoDialog;
+                if (yesNo?.content == null || !yesNo.content.activeSelf)
+                    return "";
+                return SpeechTextFormatter.StripRichText(yesNo.dlgText?.text ?? "");
+            }
+            catch { return ""; }
+        }
+
+        private static bool IsEmotionalListPromptOpen()
+        {
+            try
+            {
+                var emoList = Il2CppYgomGame.Duel.EmotionalList.Instance;
+                if (emoList?.gameObject == null
+                    || !emoList.gameObject.activeInHierarchy
+                    || emoList.isClosing)
+                {
+                    return false;
+                }
+
+                int itemCount = emoList.itemList?.Count ?? 0;
+                if (itemCount <= 0) return false;
+                if (emoList.selectMaxNum > 0) return true;
+                return emoList.listType == Il2CppYgomGame.Duel.EmotionalList.ListType.NoramlList;
+            }
+            catch { return false; }
         }
 
         /// <summary>

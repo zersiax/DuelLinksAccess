@@ -58,6 +58,15 @@ namespace DuelLinksAccess
             ScreenReader.Say(Loc.Get("duel_advancing_phase", GetPhaseName(phase)));
         }
 
+        /// <summary>
+        /// Cancels a pending "Your move" cue (e.g. after a rejected PvP
+        /// command caused the server to re-send WaitInput(MainPhase)).
+        /// </summary>
+        public static void SuppressPendingYourMove()
+        {
+            _yourMoveDeadline = -1f;
+        }
+
         #endregion
 
         #region Turn cues
