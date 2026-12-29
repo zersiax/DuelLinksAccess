@@ -26,6 +26,7 @@
     <Compile Include="..\..\src\DiagnosticPolicy.cs" Link="Source\DiagnosticPolicy.cs" />
     <Compile Include="..\..\src\DialogMixComposer.cs" Link="Source\DialogMixComposer.cs" />
     <Compile Include="..\..\src\DuelEventDecoder.cs" Link="Source\DuelEventDecoder.cs" />
+    <Compile Include="..\..\src\DuelFaceTracker.cs" Link="Source\DuelFaceTracker.cs" />
     <Compile Include="..\..\src\DuelSpeechPolicy.cs" Link="Source\DuelSpeechPolicy.cs" />
     <Compile Include="..\..\src\DuelTurnTracker.cs" Link="Source\DuelTurnTracker.cs" />
     <Compile Include="..\..\src\DuelZoneActionPolicy.cs" Link="Source\DuelZoneActionPolicy.cs" />

@@ -75,6 +75,14 @@ namespace DuelLinksAccess
         // Cards banished face-down: their names stay hidden
         private static readonly System.Collections.Generic.HashSet<int>
             _faceDownBanished = new();
+        // Field face-up/face-down tracker fed by RunEffect events — used in
+        // hollow-engine PvP duels where DLL_DuelGetCardFace returns 0 and
+        // CardRoot.isStatusVisible falsely reports set Spell/Traps as face-up.
+        private static readonly DuelFaceTracker _faceTracker = new();
+        // Incremented whenever a field-affecting RunEffect fires (activation,
+        // flip, move, list/dialog prompt) so hollow-engine direct commands can
+        // verify whether the server accepted them instead of blindly speaking.
+        private static int _fieldActionVersion;
 
         #endregion
 
@@ -85,6 +93,7 @@ namespace DuelLinksAccess
         public static Il2CppYgomGame.Duel.Engine.Phase CurrentPhase => _currentPhase;
         public static int CurrentTurnPlayer => _turnTracker.CurrentPlayer;
         public static int TurnNumber => _turnTracker.TurnNumber;
+        public static int FieldActionVersion => _fieldActionVersion;
 
         /// <summary>Engine's current input-wait mode (BattlePhase, CheckChain, LockOn, etc.).</summary>
         public static Il2CppYgomGame.Duel.Engine.MenuActType InputType
@@ -349,33 +358,25 @@ namespace DuelLinksAccess
             }
             else
             {
-                // PvP fallback: visual visibility, picked by zone. For
-                // monster zones the source of truth is isMonsterVisible —
-                // a SET monster has cardId>0 (we may know our own) but its
-                // monster art is hidden, so isMonsterVisible is false. The
-                // isStatusVisible flag stays true for set monsters (status
-                // indicator on the card back), which is why combining the
-                // two flagged set Saggi as "face up". For spell/trap zones
-                // we have no equally clean flag; isStatusVisible is the
-                // best available proxy and is correct often enough.
+                // PvP fallback: prefer event-tracked face state (CardMove,
+                // CardSet, CardFlipTurn, CutinActivate) so face-down set
+                // Spell/Traps aren't misread as face-up when CardRoot's
+                // isStatusVisible stays true. Fall back to visual flags
+                // (locates 1-7 monster, 8-12 spell/trap) only when no event
+                // was observed for this card (e.g. resumed duel).
                 try
                 {
-                    if (locate >= 1 && locate <= 8)
-                        isFaceUp = root.isMonsterVisible;
-                    else if (locate >= 9 && locate <= 12)
-                        isFaceUp = root.isStatusVisible;
-                    else
-                        isFaceUp = root.isMonsterVisible || root.isStatusVisible;
+                    int rootUid = 0;
+                    try { rootUid = root.uniqueId; } catch { }
+                    bool? trackedFace = _faceTracker.TryGetFaceUp(rootUid, player, locate);
+                    bool monsterVis = root.isMonsterVisible;
+                    bool statusVis = root.isStatusVisible;
+                    isFaceUp = DuelFaceTracker.ResolvePvpFaceUp(
+                        trackedFace, locate, monsterVis, statusVis);
 
-                    // Known misread: a face-down SET spell can carry
-                    // isStatusVisible=true (2026-07-16 Wave Scramble log —
-                    // own set Polymerization announced "Face up"). Log the
-                    // candidate flags so the next debug log can verify
-                    // whether CardRoot's FlipTurn bool is the real face flag
-                    // before we switch to it.
                     DebugLogger.Log(LogCategory.Game, "DuelState",
-                        $"PvP face fallback: locate={locate} slot={slot} " +
-                        $"statusVis={root.isStatusVisible} monsterVis={root.isMonsterVisible} " +
+                        $"PvP face fallback: locate={locate} slot={slot} uid={rootUid} " +
+                        $"tracked={trackedFace} statusVis={statusVis} monsterVis={monsterVis} " +
                         $"flipFlag={root.getParamTypeOpponentIdxAct} " +
                         $"finishFlipTurn={root.finishFlipTurn} -> isFaceUp={isFaceUp}");
                 }
@@ -702,6 +703,8 @@ namespace DuelLinksAccess
                     _currentPhase = Il2CppYgomGame.Duel.Engine.Phase.Null;
                     _turnTracker.Reset();
                     _faceDownBanished.Clear();
+                    _faceTracker.Reset();
+                    _fieldActionVersion = 0;
                     // Don't reset _lp — LifeSet fires BEFORE DuelStart with
                     // the starting values, and we want to keep them.
                     break;
@@ -713,11 +716,58 @@ namespace DuelLinksAccess
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.CardMove:
                     int movedUid = DuelEventDecoder.MoveUniqueId(p1);
+                    var origin = DuelPosition.Decode(p2);
                     var destination = DuelPosition.Decode(p3);
+                    _faceTracker.ObserveCardMove(movedUid, origin, destination);
                     if (destination.Locate == LocateBanished && !destination.IsFaceUp)
                         _faceDownBanished.Add(movedUid);
                     else
                         _faceDownBanished.Remove(movedUid);
+                    _fieldActionVersion++;
+                    break;
+
+                case Il2CppYgomGame.Duel.Engine.ViewType.CardSet:
+                    _faceTracker.ObserveCardSet(p1, p2);
+                    _fieldActionVersion++;
+                    break;
+
+                case Il2CppYgomGame.Duel.Engine.ViewType.CardFlipTurn:
+                    // p1 encodes the post-flip/turn DuelPosition (bit 14 is
+                    // IsFaceUp). p2 is 0 on ATK<->DEF turns without a flip, so
+                    // always read face state from flippedPos.IsFaceUp.
+                    var flippedPos = DuelPosition.Decode(p1);
+                    _faceTracker.ObserveFlipTurn(
+                        flippedPos.Player, flippedPos.Locate, flippedPos.IsFaceUp);
+                    _fieldActionVersion++;
+                    break;
+
+                case Il2CppYgomGame.Duel.Engine.ViewType.CutinFlip:
+                    _faceTracker.ObserveFlipTurn(p1, p2, isFaceUp: true);
+                    _fieldActionVersion++;
+                    break;
+
+                case Il2CppYgomGame.Duel.Engine.ViewType.CutinReverse:
+                    var reversedPos = DuelPosition.Decode(p1);
+                    _faceTracker.ObserveFlipTurn(
+                        reversedPos.Player, reversedPos.Locate, isFaceUp: true);
+                    _fieldActionVersion++;
+                    break;
+
+                case Il2CppYgomGame.Duel.Engine.ViewType.CutinActivate:
+                    _faceTracker.ObserveActivated(p2);
+                    _fieldActionVersion++;
+                    break;
+
+                case Il2CppYgomGame.Duel.Engine.ViewType.CardBreak:
+                case Il2CppYgomGame.Duel.Engine.ViewType.CardExplosion:
+                    _faceTracker.ObserveRemoved(p3, p1, p2);
+                    _fieldActionVersion++;
+                    break;
+
+                case Il2CppYgomGame.Duel.Engine.ViewType.RunDialog:
+                case Il2CppYgomGame.Duel.Engine.ViewType.RunList:
+                case Il2CppYgomGame.Duel.Engine.ViewType.ChainSet:
+                    _fieldActionVersion++;
                     break;
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.PhaseChange:
@@ -759,6 +809,8 @@ namespace DuelLinksAccess
             _currentPhase = Il2CppYgomGame.Duel.Engine.Phase.Null;
             _turnTracker.Reset();
             _faceDownBanished.Clear();
+            _faceTracker.Reset();
+            _fieldActionVersion = 0;
             _lp[0] = -1;
             _lp[1] = -1;
         }
