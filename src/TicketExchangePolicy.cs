@@ -125,5 +125,24 @@ namespace DuelLinksAccess
             ModeBoxChip => "ticket_boxchip_entered",
             _ => isTraderMode ? "ticket_trader_entered" : "ticket_entered",
         };
+
+        /// <summary>
+        /// Decides whether TicketExchangeHandler should trust an empty
+        /// mainChoiceData list (0 cards) instead of falling back to unfiltered
+        /// master lists (choiceList / exchangeList). When the screen already
+        /// completed its initial scan and has filter/search UI active, 0 entries
+        /// in mainChoiceData means the active filter or text search matched no cards.
+        /// </summary>
+        public static bool ShouldKeepEmptyFilteredResult(
+            bool hasChoiceData,
+            int choiceDataCount,
+            bool initialScanDone,
+            bool hasFilterBar)
+        {
+            return hasChoiceData
+                && choiceDataCount == 0
+                && initialScanDone
+                && hasFilterBar;
+        }
     }
 }

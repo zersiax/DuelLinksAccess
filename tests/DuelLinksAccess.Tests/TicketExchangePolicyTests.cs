@@ -86,4 +86,25 @@ public sealed class TicketExchangePolicyTests
     {
         Assert.Equal(expected, TicketExchangePolicy.GetModeIntroLocKey(mode, isTraderMode));
     }
+
+    [Theory]
+    // After initial scan with a filter bar present, 0 cards in mainChoiceData means 0 search/filter matches.
+    [InlineData(true, 0, true, true, true)]
+    // During initial scan (not yet done), allow fallback while choiceData finishes loading.
+    [InlineData(true, 0, false, true, false)]
+    // Non-empty choiceData does not trigger the empty-filter guard.
+    [InlineData(true, 5, true, true, false)]
+    // Without choiceData or without a filter bar, allow legacy list fallbacks.
+    [InlineData(false, 0, true, true, false)]
+    [InlineData(true, 0, true, false, false)]
+    public void ShouldKeepEmptyFilteredResult_PreservesZeroMatchSearches(
+        bool hasChoiceData,
+        int choiceDataCount,
+        bool initialScanDone,
+        bool hasFilterBar,
+        bool expected)
+    {
+        Assert.Equal(expected, TicketExchangePolicy.ShouldKeepEmptyFilteredResult(
+            hasChoiceData, choiceDataCount, initialScanDone, hasFilterBar));
+    }
 }

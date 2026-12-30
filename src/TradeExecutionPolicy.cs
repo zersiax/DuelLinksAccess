@@ -14,6 +14,11 @@ namespace DuelLinksAccess
 
     public static class TradeExecutionPolicy
     {
+        // Mirrors Il2CppYgomGame.Single.CardTraderInfoBase.Type values.
+        public const int ItemTypeList = 4;
+        public const int ItemTypeBoxChip = 9;
+        public const int ItemTypeRespectOrb = 13;
+
         public static bool CanClick(
             int expectedItemId,
             int actualItemId,
@@ -93,5 +98,18 @@ namespace DuelLinksAccess
             3 => "trader_list_prismatic",
             _ => null,
         };
+
+        /// <summary>
+        /// True for Card Trader carousel offers that open a CardGetter card-selection
+        /// screen via OnClickExchange() (Regular Inventory / Glossy / Prismatic lists,
+        /// BOX Chip Exchange, and Respect Orb Exchange) rather than a single-item
+        /// OpenExchangeConfirmDialog.
+        /// </summary>
+        public static bool OpensExchangeScreen(int itemType)
+        {
+            return itemType == ItemTypeList
+                || itemType == ItemTypeBoxChip
+                || itemType == ItemTypeRespectOrb;
+        }
     }
 }

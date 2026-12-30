@@ -917,10 +917,11 @@ namespace DuelLinksAccess
             _english["screen_ticket_exchange"] = "Ticket Exchange";
             _english["ticket_entered"] = "Ticket Exchange. {0} cards available. Left right to browse, Enter to select.";
             _english["ticket_trader_entered"] = "Card Trader list. {0} cards available. Left right to browse, Enter to select, Space to confirm.";
-            _english["ticket_trader_regular_entered"] = "Regular Inventory. {0} cards available. Left right to browse, Enter to select, Space to confirm.";
+            _english["ticket_trader_regular_entered"] = "Regular Inventory. {0} cards available. Left right to browse, F filter, Control F search, Enter to select, Space to confirm.";
             _english["ticket_trader_glossy_entered"] = "Upgrade to Glossy. {0} cards available. Left right to browse, Enter to select, Space to confirm.";
             _english["ticket_trader_prismatic_entered"] = "Upgrade to Prismatic. {0} cards available. Left right to browse, Enter to select, Space to confirm.";
-            _english["ticket_boxchip_entered"] = "BOX Chip Exchange. {0} cards available. Left right to browse, Enter to select, Space to confirm.";
+            _english["ticket_boxchip_entered"] = "BOX Chip Exchange. {0} cards available. Left right to browse, F filter, Control F search, Enter to select, Space to confirm.";
+            _english["ticket_filter_count"] = "{0} cards";
             _english["ticket_card_position"] = "{2}, {0} of {1}";
             _english["ticket_count"] = "{0} tickets remaining";
             _english["ticket_no_cards"] = "No cards available for exchange";

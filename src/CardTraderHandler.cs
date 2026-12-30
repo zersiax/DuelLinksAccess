@@ -614,22 +614,24 @@ namespace DuelLinksAccess
                             + $"+ gotoChangeCardList({item.itemId})");
                         return;
 
-                    // Rarity-list header (UR/SR/R Regular Inventory) — steer the
-                    // carousel to this list entry first and wait one frame for
-                    // CardTraderViewController2.Update() to refresh its current
-                    // item, openListItem, and action buttons before opening.
-                    // Calling OnClickOpenList() without SetCurrent fired against
-                    // whatever stale item happened to be centered (e.g. BoxChip
-                    // -> view-only BoxChip card list instead of Regular Inventory).
-                    case CardTraderInfoBase.Type.List:
-                        SteerCarouselToFocus();
-                        BeginSelectionPoll(item, name, isList: true);
-                        ScreenReader.Say(Loc.Get("trader_selected", name));
-                        return;
-
                     case CardTraderInfoBase.Type.SoldOut:
                         ScreenReader.Say(Loc.Get("trader_sold_out"));
                         return;
+                }
+
+                // Offers that open a CardGetter card-selection screen (Regular
+                // Inventory / Glossy / Prismatic lists, BOX Chip Exchange, and
+                // Respect Orb Exchange): steer the carousel first and wait two
+                // frames for CardTraderViewController2.Update() to refresh
+                // openListItem, exchangeButton, and confirmListButton before
+                // dispatching via OnClickExchange() (or confirmListButton when
+                // exchangeButton is disabled, e.g. <100 BOX Chips).
+                if (TradeExecutionPolicy.OpensExchangeScreen((int)type))
+                {
+                    SteerCarouselToFocus();
+                    BeginSelectionPoll(item, name, isList: true);
+                    ScreenReader.Say(Loc.Get("trader_selected", name));
+                    return;
                 }
 
                 // Steer the carousel to this item. SetCurrent(index) maps 1:1 to

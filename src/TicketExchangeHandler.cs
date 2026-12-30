@@ -56,6 +56,11 @@ namespace DuelLinksAccess
         private bool _awaitingExchangeResult;
         private bool _exchangeDialogSeen;
 
+        // F: filter/sort menu; Ctrl+F: text search dialog.
+        private readonly FilterSortMenu _filterMenu = new();
+        private float _lastUpdateAt = -1f;
+        private string _lastFilterStatus;
+
         #endregion
 
         #region Properties
@@ -100,6 +105,13 @@ namespace DuelLinksAccess
                 return;
             }
 
+            // A dialog (text search, filter, sort, or trade confirm) paused
+            // this handler for >0.5s; refresh the filtered list on return.
+            float now = Time.unscaledTime;
+            if (_lastUpdateAt >= 0f && now - _lastUpdateAt > 0.5f)
+                ResumeAfterDialog();
+            _lastUpdateAt = now;
+
             if (_awaitingExchangeResult)
                 CheckPostExchangeRefresh();
 
@@ -122,9 +134,52 @@ namespace DuelLinksAccess
             _initialScanAttempts = 0;
             _awaitingExchangeResult = false;
             _exchangeDialogSeen = false;
+            _filterMenu.Close();
+            _lastUpdateAt = -1f;
+            _lastFilterStatus = null;
 
             DebugLogger.Log(LogCategory.Handler, "TicketExchange",
                 $"Activated (mode={GetModeName()}), waiting for initial scan...");
+        }
+
+        private void ResumeAfterDialog()
+        {
+            int countBefore = _cardIds.Count;
+            int prevMrk = (countBefore > 0 && _focusIndex >= 0 && _focusIndex < countBefore)
+                ? _cardIds[_focusIndex] : -1;
+
+            RefreshCardList();
+
+            string status = FilterSortMenu.ReadStatus(_vc?.filterAndSort);
+            bool statusChanged = _lastFilterStatus != null && status != _lastFilterStatus;
+            _lastFilterStatus = status;
+
+            DebugLogger.Log(LogCategory.Handler, "TicketExchange",
+                $"Resumed after dialog: cards {countBefore} -> {_cardIds.Count}, statusChanged={statusChanged}");
+
+            // If a trade confirmation dialog just closed, let CheckPostExchangeRefresh
+            // handle its own announcement when the filter status didn't change.
+            if (_awaitingExchangeResult && !statusChanged)
+                return;
+
+            if (_cardIds.Count != countBefore || statusChanged)
+            {
+                _focusIndex = 0;
+                if (_cardIds.Count == 0)
+                {
+                    ScreenReader.Say(Loc.Get("ticket_no_cards"));
+                    return;
+                }
+
+                ScreenReader.Say(FilterSummary());
+                AnnounceCurrentCard(queued: true);
+            }
+            else if (_cardIds.Count > 0)
+            {
+                if (_focusIndex >= _cardIds.Count) _focusIndex = _cardIds.Count - 1;
+                if (prevMrk >= 0 && _cardIds[_focusIndex] != prevMrk)
+                    AnnounceCurrentCard(queued: true);
+            }
         }
 
         /// <summary>
@@ -187,6 +242,8 @@ namespace DuelLinksAccess
             }
 
             _initialScanDone = true;
+            _lastUpdateAt = Time.unscaledTime;
+            _lastFilterStatus = FilterSortMenu.ReadStatus(_vc?.filterAndSort);
 
             string modeName = GetModeName();
             if (_cardIds.Count > 0)
@@ -210,6 +267,9 @@ namespace DuelLinksAccess
             _cardKirarities.Clear();
             _awaitingExchangeResult = false;
             _exchangeDialogSeen = false;
+            _filterMenu.Close();
+            _lastUpdateAt = -1f;
+            _lastFilterStatus = null;
 
             DebugLogger.Log(LogCategory.Handler, "TicketExchange", "Deactivated");
         }
@@ -261,7 +321,44 @@ namespace DuelLinksAccess
             {
                 if (_vc == null) return;
 
-                // Try cardExchangeList first (List<int> of card IDs for ticket
+                // Prefer mainChoiceData first: it holds the live filtered and
+                // sorted CardAndRarity list across CardTicket, CardTrader,
+                // TrChgKira2/3, BoxChip, and RespectOrb modes, so text search
+                // (Ctrl+F) and filters (F) are always reflected immediately.
+                var choiceData = _vc.mainChoiceData;
+                if (choiceData != null)
+                {
+                    int n = choiceData.GetListNum();
+                    if (n > 0)
+                    {
+                        for (int i = 0; i < n; i++)
+                        {
+                            var car = choiceData.GetListItem(i);
+                            if (car.Mrk <= 0) continue;
+                            _cardIds.Add(car.Mrk);
+                            _cardKirarities.Add(car.Kirarity);
+                        }
+
+                        if (_cardIds.Count > 0)
+                        {
+                            DebugLogger.Log(LogCategory.Handler, "TicketExchange",
+                                $"Loaded {_cardIds.Count} cards from mainChoiceData");
+                            return;
+                        }
+                    }
+                    else if (TicketExchangePolicy.ShouldKeepEmptyFilteredResult(
+                        hasChoiceData: true,
+                        choiceDataCount: 0,
+                        initialScanDone: _initialScanDone,
+                        hasFilterBar: _vc.filterAndSort != null))
+                    {
+                        DebugLogger.Log(LogCategory.Handler, "TicketExchange",
+                            "mainChoiceData has 0 cards (active filter/search matched none)");
+                        return;
+                    }
+                }
+
+                // Fallback: cardExchangeList (List<int> of card IDs for ticket
                 // exchange). This source carries only the mrk — no rarity — so
                 // stored Kirarity is 0 for these entries.
                 var exchangeList = _vc.cardExchangeList;
@@ -308,26 +405,6 @@ namespace DuelLinksAccess
 
                     DebugLogger.Log(LogCategory.Handler, "TicketExchange",
                         $"Loaded {_cardIds.Count} cards from choiceList");
-                    return;
-                }
-
-                // Final fallback: read the active filtered/sorted choice data
-                // directly (used by CardTrader Regular Inventory / BoxChip modes).
-                var choiceData = _vc.mainChoiceData;
-                if (choiceData != null)
-                {
-                    int n = choiceData.GetListNum();
-                    for (int i = 0; i < n; i++)
-                    {
-                        var car = choiceData.GetListItem(i);
-                        if (car.Mrk <= 0) continue;
-                        _cardIds.Add(car.Mrk);
-                        _cardKirarities.Add(car.Kirarity);
-                    }
-
-                    if (_cardIds.Count > 0)
-                        DebugLogger.Log(LogCategory.Handler, "TicketExchange",
-                            $"Loaded {_cardIds.Count} cards from mainChoiceData");
                 }
             }
             catch (Exception ex)
@@ -343,25 +420,49 @@ namespace DuelLinksAccess
 
         private void ProcessInput()
         {
+            if (_filterMenu.IsOpen)
+            {
+                if (!_filterMenu.Update())
+                {
+                    _lastFilterStatus = FilterSortMenu.ReadStatus(_vc?.filterAndSort);
+                    RefreshCardList();
+                    if (_cardIds.Count > 0)
+                        _focusIndex = Mathf.Clamp(_focusIndex, 0, _cardIds.Count - 1);
+                    else
+                        _focusIndex = 0;
+                }
+                return;
+            }
+
+            bool ctrl = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
+
+            // Ctrl+F — text search dialog; F — filter and sort options
+            if (InputManager.TryConsumeKeyDown(KeyCode.F))
+            {
+                if (ctrl) OpenTextSearch();
+                else OpenFilterMenu();
+                return;
+            }
+
             // Left / Right — navigate cards
-            if (InputManager.TryConsumeKeyDown(KeyCode.LeftArrow))
+            if (InputManager.TryConsumeKeyDownOrRepeat(KeyCode.LeftArrow))
             {
                 NavigateBy(-1);
                 return;
             }
-            if (InputManager.TryConsumeKeyDown(KeyCode.RightArrow))
+            if (InputManager.TryConsumeKeyDownOrRepeat(KeyCode.RightArrow))
             {
                 NavigateBy(1);
                 return;
             }
 
             // Up / Down — page jump (10 cards)
-            if (InputManager.TryConsumeKeyDown(KeyCode.UpArrow))
+            if (InputManager.TryConsumeKeyDownOrRepeat(KeyCode.UpArrow))
             {
                 NavigateBy(-10);
                 return;
             }
-            if (InputManager.TryConsumeKeyDown(KeyCode.DownArrow))
+            if (InputManager.TryConsumeKeyDownOrRepeat(KeyCode.DownArrow))
             {
                 NavigateBy(10);
                 return;
@@ -698,6 +799,9 @@ namespace DuelLinksAccess
             int total = _cardIds.Count;
 
             string cardText = verbose ? CardFormatter.FormatVerbose(mrk) : CardFormatter.FormatCompact(mrk);
+            int owned = GetOwnedCount(mrk);
+            if (owned > 0)
+                cardText += ", " + Loc.Get("catalog_own_count", owned);
             if (IsTraderMode())
             {
                 string costText = FormatTraderCardCost(mrk, verbose);
@@ -771,6 +875,52 @@ namespace DuelLinksAccess
             catch { return "Unknown"; }
         }
 
+        private void OpenFilterMenu()
+        {
+            if (!_filterMenu.Open(_vc?.filterAndSort, () =>
+            {
+                RefreshCardList();
+                _focusIndex = 0;
+                return FilterSummary();
+            }))
+            {
+                ScreenReader.Say(Loc.Get("deck_operation_error"));
+            }
+        }
+
+        private void OpenTextSearch()
+        {
+            try
+            {
+                var fs = _vc?.filterAndSort;
+                if (fs == null)
+                {
+                    ScreenReader.Say(Loc.Get("deck_operation_error"));
+                    return;
+                }
+                fs.SearchSettingClicked(true);
+                DebugLogger.Log(LogCategory.Handler, "TicketExchange", "SearchSettingClicked(true) invoked");
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log(LogCategory.Handler, "TicketExchange", $"OpenTextSearch error: {ex.Message}");
+                ScreenReader.Say(Loc.Get("deck_operation_error"));
+            }
+        }
+
+        private string FilterSummary()
+        {
+            string status = FilterSortMenu.ReadStatus(_vc?.filterAndSort);
+            string count = Loc.Get("ticket_filter_count", _cardIds.Count);
+            return string.IsNullOrEmpty(status) ? count : count + ". " + status;
+        }
+
+        private int GetOwnedCount(int mrk)
+        {
+            try { return _vc?.mainChoiceData?.GetPossessNum(mrk) ?? 0; }
+            catch { return 0; }
+        }
+
         private bool IsTraderMode()
         {
             try { return _vc != null && _vc.isTraderMode(); }
@@ -783,6 +933,14 @@ namespace DuelLinksAccess
             {
                 CardTraderInfoBase info = null;
                 try { info = _vc?.mainChoiceData?.GetCardTraderInfo(mrk); } catch { }
+                if (info == null && GetModeInt() == TicketExchangePolicy.ModeBoxChip)
+                {
+                    try { info = CardGetterChoiceData.GetBoxChipInfo(mrk); } catch { }
+                    if (info == null)
+                    {
+                        try { info = _vc?.infoBase; } catch { }
+                    }
+                }
                 if (info == null)
                 {
                     try { info = CardGetterViewController.createInfoBase(mrk); } catch { }

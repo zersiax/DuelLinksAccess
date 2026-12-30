@@ -80,4 +80,19 @@ public sealed class TradeExecutionPolicyTests
     {
         Assert.Equal(expectedKey, TradeExecutionPolicy.GetListLocKey(rareId));
     }
+
+    [Theory]
+    [InlineData(TradeExecutionPolicy.ItemTypeList, true)]
+    [InlineData(TradeExecutionPolicy.ItemTypeBoxChip, true)]
+    [InlineData(TradeExecutionPolicy.ItemTypeRespectOrb, true)]
+    // Direct purchase offers (Card=0, Item=2, SoldOut=3, ChangeCard=8, Process=10) do not use this path.
+    [InlineData(0, false)]
+    [InlineData(2, false)]
+    [InlineData(3, false)]
+    [InlineData(8, false)]
+    [InlineData(10, false)]
+    public void OpensExchangeScreen_MatchesCardGetterOffers(int itemType, bool expected)
+    {
+        Assert.Equal(expected, TradeExecutionPolicy.OpensExchangeScreen(itemType));
+    }
 }
