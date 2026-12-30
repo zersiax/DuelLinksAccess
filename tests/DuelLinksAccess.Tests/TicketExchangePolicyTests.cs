@@ -28,4 +28,29 @@ public sealed class TicketExchangePolicyTests
             decidePresent, decideInteractable,
             exchangePresent, exchangeInteractable));
     }
+
+    [Theory]
+    // Hidden decideButton (present=true, active=false) must NOT block an active
+    // interactable exchangeButton (CardTrader Regular Inventory mode).
+    [InlineData(true, false, false, true, true, true, TicketExchangeAction.InvokeExchangeButton)]
+    [InlineData(true, false, true, true, true, true, TicketExchangeAction.InvokeExchangeButton)]
+    // Active but non-interactable decideButton still rejects.
+    [InlineData(true, true, false, true, true, true, TicketExchangeAction.Reject)]
+    // Active interactable decideButton confirms via DecideClicked.
+    [InlineData(true, true, true, true, false, false, TicketExchangeAction.ConfirmViaDecide)]
+    // Hidden exchangeButton (present=true, active=false, interactable=true) must reject.
+    [InlineData(false, false, false, true, false, true, TicketExchangeAction.Reject)]
+    public void ChooseAction_IgnoresInactivePrefabButtons(
+        bool decidePresent,
+        bool decideActive,
+        bool decideInteractable,
+        bool exchangePresent,
+        bool exchangeActive,
+        bool exchangeInteractable,
+        TicketExchangeAction expected)
+    {
+        Assert.Equal(expected, TicketExchangePolicy.ChooseAction(
+            decidePresent, decideActive, decideInteractable,
+            exchangePresent, exchangeActive, exchangeInteractable));
+    }
 }

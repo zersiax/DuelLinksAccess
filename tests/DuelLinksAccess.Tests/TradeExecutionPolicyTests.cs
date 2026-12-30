@@ -23,4 +23,51 @@ public sealed class TradeExecutionPolicyTests
             buttonActive,
             buttonInteractable));
     }
+
+    [Theory]
+    // Regular card trade (type=0, itemId>0): matches by type and itemId.
+    [InlineData(0, 12345, 10, 0, 0, 12345, 10, 0, true)]
+    [InlineData(0, 12345, 10, 0, 0, 99999, 11, 0, false)]
+    // Rarity list (type=4, itemId=0): matches by (type, gId, rareId).
+    [InlineData(4, 0, -3, 3, 4, 0, -3, 3, true)]
+    [InlineData(4, 0, -2, 2, 4, 0, -2, 2, true)]
+    [InlineData(4, 0, -3, 3, 4, 0, -2, 2, false)]
+    // Stale BoxChip (type=9, itemId=207) must NEVER match Ultra Rare card list (type=4).
+    [InlineData(4, 0, -3, 3, 9, 207, 0, 0, false)]
+    // Stale Chroniclizer (type=12, itemId=0, gId=0, rareId=0) must NEVER match a rarity list.
+    [InlineData(4, 0, -3, 3, 12, 0, 0, 0, false)]
+    public void IsMatchingSelection_DistinguishesRarityListsAndStaleItems(
+        int expectedType, int expectedItemId, int expectedGId, long expectedRareId,
+        int actualType, int actualItemId, int actualGId, long actualRareId,
+        bool expected)
+    {
+        Assert.Equal(expected, TradeExecutionPolicy.IsMatchingSelection(
+            expectedType, expectedItemId, expectedGId, expectedRareId,
+            actualType, actualItemId, actualGId, actualRareId));
+    }
+
+    [Theory]
+    // Primary exchange button active + interactable wins (even if confirmList is also active).
+    [InlineData(true, true, false, false, TraderListOpenAction.OpenViaExchange)]
+    [InlineData(true, true, true, true, TraderListOpenAction.OpenViaExchange)]
+    // Only confirmListButton active + interactable -> OnClickOpenList.
+    [InlineData(false, false, true, true, TraderListOpenAction.OpenViaConfirmList)]
+    [InlineData(true, false, true, true, TraderListOpenAction.OpenViaConfirmList)]
+    // Neither interactable, prefer whichever is active in hierarchy.
+    [InlineData(true, false, false, false, TraderListOpenAction.OpenViaExchange)]
+    [InlineData(false, false, true, false, TraderListOpenAction.OpenViaConfirmList)]
+    [InlineData(true, false, true, false, TraderListOpenAction.OpenViaExchange)]
+    // Neither active -> replay carousel tile tap OnClickCard.
+    [InlineData(false, false, false, false, TraderListOpenAction.OpenViaCardTap)]
+    public void ChooseListOpenAction_SelectsExpectedControl(
+        bool exchangeActive,
+        bool exchangeInteractable,
+        bool confirmListActive,
+        bool confirmListInteractable,
+        TraderListOpenAction expected)
+    {
+        Assert.Equal(expected, TradeExecutionPolicy.ChooseListOpenAction(
+            exchangeActive, exchangeInteractable,
+            confirmListActive, confirmListInteractable));
+    }
 }

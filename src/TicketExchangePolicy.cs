@@ -35,19 +35,34 @@ namespace DuelLinksAccess
             bool decidePresent, bool decideInteractable,
             bool exchangePresent, bool exchangeInteractable)
         {
-            // decideButton, when present, is the mode's real confirm gate.
-            if (decidePresent)
+            return ChooseAction(
+                decidePresent, decidePresent, decideInteractable,
+                exchangePresent, exchangePresent, exchangeInteractable);
+        }
+
+        /// <summary>
+        /// Overload that separates object presence from activeInHierarchy. A hidden
+        /// prefab button (present == true, active == false) is not the active mode's
+        /// confirm gate and must not block the visible confirm control (e.g. an
+        /// inactive decideButton in CardTrader mode while exchangeButton is active).
+        /// </summary>
+        public static TicketExchangeAction ChooseAction(
+            bool decidePresent, bool decideActive, bool decideInteractable,
+            bool exchangePresent, bool exchangeActive, bool exchangeInteractable)
+        {
+            // decideButton, when present and active, is the mode's real confirm gate.
+            if (decidePresent && decideActive)
                 return decideInteractable
                     ? TicketExchangeAction.ConfirmViaDecide
                     : TicketExchangeAction.Reject;
 
-            // Otherwise fall back to the card-trader exchange button.
-            if (exchangePresent)
+            // Otherwise fall back to the card-trader exchange button when active.
+            if (exchangePresent && exchangeActive)
                 return exchangeInteractable
                     ? TicketExchangeAction.InvokeExchangeButton
                     : TicketExchangeAction.Reject;
 
-            // No confirm control available: nothing safe to trigger.
+            // No active confirm control available: nothing safe to trigger.
             return TicketExchangeAction.Reject;
         }
     }
