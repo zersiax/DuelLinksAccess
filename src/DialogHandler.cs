@@ -185,6 +185,13 @@ namespace DuelLinksAccess
                 }
             }
 
+            // Keep game InputFields unfocused while DialogHandler owns navigation
+            // (e.g. SearchSettingViewController auto-focuses its search box on
+            // open; leaving it focused makes Unity intercept Enter and submit/
+            // close the dialog before TextEntry can start).
+            if (!_textEntry.IsActive)
+                TextEntry.DefocusActiveField();
+
             // Post-activation rescan: after clicking a button, check if a new
             // dialog was pushed on top (e.g. Privacy Notice opens policy viewer)
             if (_postActivationRescanDelay >= 0f)

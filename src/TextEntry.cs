@@ -2,6 +2,7 @@ using System;
 using System.Text;
 using MelonLoader;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 namespace DuelLinksAccess
@@ -51,16 +52,108 @@ namespace DuelLinksAccess
         }
 
         /// <summary>
+        /// Releases Unity's EventSystem focus from whichever InputField is
+        /// currently selected (such as SearchSettingViewController's auto-focused
+        /// search box) without firing onEndEdit / onSubmit / YgomWrapInputField
+        /// callbacks. Without this, Unity's focused InputField intercepts the
+        /// user's Enter press before DialogHandler starts TextEntry, appends
+        /// '\n', and submits an empty search that immediately closes the dialog.
+        /// </summary>
+        public static bool DefocusActiveField()
+        {
+            try
+            {
+                var es = EventSystem.current;
+                var selectedGo = es?.currentSelectedGameObject;
+                if (selectedGo == null) return false;
+
+                var field = selectedGo.GetComponent<InputField>()
+                    ?? selectedGo.GetComponentInChildren<InputField>(false)
+                    ?? selectedGo.GetComponentInParent<InputField>();
+                if (field == null) return false;
+
+                return DefocusSilently(field);
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log(LogCategory.Handler, "TextEntry",
+                    $"DefocusActiveField error: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Silently defocuses a specific InputField without firing onEndEdit,
+        /// onSubmit, or YgomWrapInputField.EndEditCallback.
+        /// </summary>
+        public static bool DefocusSilently(InputField field)
+        {
+            if (field == null) return false;
+            try
+            {
+                var es = EventSystem.current;
+                var selectedGo = es?.currentSelectedGameObject;
+                bool selected = selectedGo != null
+                    && (selectedGo == field.gameObject
+                        || selectedGo.transform.IsChildOf(field.transform)
+                        || field.transform.IsChildOf(selectedGo.transform));
+
+                if (!field.isFocused && !selected) return false;
+
+                var savedEndEdit = field.onEndEdit;
+                var savedSubmit = field.onSubmit;
+                var wrap = field.GetComponentInParent<Il2CppYgomSystem.UI.YgomWrapInputField>();
+                var savedWrapEnd = wrap?.EndEditCallback;
+
+                try
+                {
+                    field.onEndEdit = new InputField.EndEditEvent();
+                    field.onSubmit = new InputField.SubmitEvent();
+                    if (wrap != null) wrap.EndEditCallback = null;
+
+                    field.DeactivateInputField();
+                    if (selected && es != null)
+                        es.SetSelectedGameObject(null);
+                }
+                finally
+                {
+                    field.onEndEdit = savedEndEdit;
+                    field.onSubmit = savedSubmit;
+                    if (wrap != null) wrap.EndEditCallback = savedWrapEnd;
+                }
+
+                // Clear any stray newline left by an earlier focus event.
+                string text = field.text;
+                if (!string.IsNullOrEmpty(text) && string.IsNullOrWhiteSpace(text)
+                    && (text.Contains("\n") || text.Contains("\r")))
+                {
+                    field.text = "";
+                }
+
+                DebugLogger.Log(LogCategory.Handler, "TextEntry",
+                    $"Defocused auto-focused field '{field.gameObject.name}'");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log(LogCategory.Handler, "TextEntry",
+                    $"DefocusSilently error: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>
         /// Starts editing <paramref name="field"/>, starting from its current
         /// text. <paramref name="label"/> names the field in the prompt.
         /// </summary>
         public void Begin(InputField field, string label)
         {
             if (field == null) return;
+            DefocusSilently(field);
             _field = field;
             _label = label;
             _buffer.Clear();
-            string current = field.text ?? "";
+            string current = (field.text ?? "").Replace("\r", "").Replace("\n", "");
             _buffer.Append(current);
             ScreenReader.Say(current.Length > 0
                 ? Loc.Get("text_entry_start_value", label, current)
@@ -81,6 +174,8 @@ namespace DuelLinksAccess
                 End();
                 return TextEntryResult.Cancelled;
             }
+            if (_field.isFocused)
+                DefocusSilently(_field);
 
             if (InputManager.TryConsumeKeyDown(KeyCode.Escape))
             {
