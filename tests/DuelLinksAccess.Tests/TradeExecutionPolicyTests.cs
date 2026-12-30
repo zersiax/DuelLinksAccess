@@ -70,4 +70,14 @@ public sealed class TradeExecutionPolicyTests
             exchangeActive, exchangeInteractable,
             confirmListActive, confirmListInteractable));
     }
+
+    [Theory]
+    [InlineData(1, "trader_list_regular")]
+    [InlineData(2, "trader_list_glossy")]
+    [InlineData(3, "trader_list_prismatic")]
+    [InlineData(99, null)]
+    public void GetListLocKey_MapsKirarityLevelToTraderList(long rareId, string expectedKey)
+    {
+        Assert.Equal(expectedKey, TradeExecutionPolicy.GetListLocKey(rareId));
+    }
 }

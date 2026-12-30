@@ -12,8 +12,30 @@ namespace DuelLinksAccess
         ConfirmViaDecide,
     }
 
+    public enum TicketSelectionAction
+    {
+        /// <summary>Add the focused card to the reward selection.</summary>
+        Add,
+
+        /// <summary>Focused card is already selected — remove it from the selection.</summary>
+        Deselect,
+
+        /// <summary>Single-card picker already has another card chosen — clear and add the focused card.</summary>
+        ReplaceSingle,
+
+        /// <summary>Cannot add or replace (insufficient cost, max copies, or multi-select limit).</summary>
+        Reject,
+    }
+
     public static class TicketExchangePolicy
     {
+        // Mirrors Il2CppYgomGame.CardList.CardGetterViewController.MODE values.
+        public const int ModeCardTrader = 1;
+        public const int ModeTrChgKira2 = 2;
+        public const int ModeTrChgKira3 = 3;
+        public const int ModeExChgKira2 = 4;
+        public const int ModeExChgKira3 = 5;
+        public const int ModeBoxChip = 10;
         /// <summary>
         /// Decides how — and whether — to submit a CardGetter confirmation.
         ///
@@ -65,5 +87,43 @@ namespace DuelLinksAccess
             // No active confirm control available: nothing safe to trigger.
             return TicketExchangeAction.Reject;
         }
+
+        /// <summary>
+        /// Decides what Enter should do on a CardGetter card based on the game's
+        /// addibility check and the picker's selection cap. Pressing Enter on an
+        /// already-selected card toggles it off; pressing Enter on a different card
+        /// in a single-card picker replaces the current pick instead of stranding
+        /// the user at the selection limit. Multi-card pickers never auto-clear.
+        /// </summary>
+        public static TicketSelectionAction ChooseSelectionAction(
+            bool canAdd,
+            bool isSameSelected,
+            bool atSelectionLimit,
+            int maxSelectable)
+        {
+            if (canAdd)
+                return TicketSelectionAction.Add;
+
+            if (isSameSelected)
+                return TicketSelectionAction.Deselect;
+
+            if (atSelectionLimit && maxSelectable == 1)
+                return TicketSelectionAction.ReplaceSingle;
+
+            return TicketSelectionAction.Reject;
+        }
+
+        /// <summary>
+        /// Returns the intro announcement localization key for the active
+        /// CardGetterViewController.MODE.
+        /// </summary>
+        public static string GetModeIntroLocKey(int mode, bool isTraderMode) => mode switch
+        {
+            ModeCardTrader => "ticket_trader_regular_entered",
+            ModeTrChgKira2 or ModeExChgKira2 => "ticket_trader_glossy_entered",
+            ModeTrChgKira3 or ModeExChgKira3 => "ticket_trader_prismatic_entered",
+            ModeBoxChip => "ticket_boxchip_entered",
+            _ => isTraderMode ? "ticket_trader_entered" : "ticket_entered",
+        };
     }
 }

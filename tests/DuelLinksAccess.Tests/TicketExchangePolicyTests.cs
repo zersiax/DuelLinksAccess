@@ -53,4 +53,37 @@ public sealed class TicketExchangePolicyTests
             decidePresent, decideActive, decideInteractable,
             exchangePresent, exchangeActive, exchangeInteractable));
     }
+
+    [Theory]
+    [InlineData(true, false, false, 1, TicketSelectionAction.Add)]
+    [InlineData(false, true, false, 1, TicketSelectionAction.Deselect)]
+    [InlineData(false, true, true, 3, TicketSelectionAction.Deselect)]
+    // Single-card picker replaces current choice cleanly when user picks another card.
+    [InlineData(false, false, true, 1, TicketSelectionAction.ReplaceSingle)]
+    // Multi-card picker must never silently clear previous choices.
+    [InlineData(false, false, true, 3, TicketSelectionAction.Reject)]
+    // Cost / possession failures reject even in single-card mode.
+    [InlineData(false, false, false, 1, TicketSelectionAction.Reject)]
+    public void ChooseSelectionAction_SupportsToggleAndSingleReplace(
+        bool canAdd,
+        bool isSameSelected,
+        bool atSelectionLimit,
+        int maxSelectable,
+        TicketSelectionAction expected)
+    {
+        Assert.Equal(expected, TicketExchangePolicy.ChooseSelectionAction(
+            canAdd, isSameSelected, atSelectionLimit, maxSelectable));
+    }
+
+    [Theory]
+    [InlineData(TicketExchangePolicy.ModeCardTrader, true, "ticket_trader_regular_entered")]
+    [InlineData(TicketExchangePolicy.ModeTrChgKira2, true, "ticket_trader_glossy_entered")]
+    [InlineData(TicketExchangePolicy.ModeTrChgKira3, true, "ticket_trader_prismatic_entered")]
+    [InlineData(TicketExchangePolicy.ModeBoxChip, true, "ticket_boxchip_entered")]
+    [InlineData(12, true, "ticket_trader_entered")]
+    [InlineData(0, false, "ticket_entered")]
+    public void GetModeIntroLocKey_MatchesCardGetterMode(int mode, bool isTraderMode, string expected)
+    {
+        Assert.Equal(expected, TicketExchangePolicy.GetModeIntroLocKey(mode, isTraderMode));
+    }
 }

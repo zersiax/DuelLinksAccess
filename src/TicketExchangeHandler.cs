@@ -191,7 +191,7 @@ namespace DuelLinksAccess
             string modeName = GetModeName();
             if (_cardIds.Count > 0)
             {
-                string introKey = IsTraderMode() ? "ticket_trader_entered" : "ticket_entered";
+                string introKey = TicketExchangePolicy.GetModeIntroLocKey(GetModeInt(), IsTraderMode());
                 ScreenReader.Say(Loc.Get(introKey, _cardIds.Count));
                 AnnounceCurrentCard(queued: true);
             }
@@ -420,7 +420,8 @@ namespace DuelLinksAccess
             if (InputManager.TryConsumeKeyDown(KeyCode.Tab))
             {
                 RefreshCardList();
-                ScreenReader.Say(Loc.Get("ticket_entered", _cardIds.Count));
+                string introKey = TicketExchangePolicy.GetModeIntroLocKey(GetModeInt(), IsTraderMode());
+                ScreenReader.Say(Loc.Get(introKey, _cardIds.Count));
                 if (_cardIds.Count > 0)
                     AnnounceCurrentCard(queued: true);
                 return;
@@ -490,37 +491,60 @@ namespace DuelLinksAccess
                     ? addibility == CardGetterViewController.ADDIBILITY.Addible
                     : _vc.isAddible(car);
 
-                if (canAdd)
+                int maxSel = 0;
+                try { maxSel = _vc.selNum; } catch { }
+
+                var selAction = TicketExchangePolicy.ChooseSelectionAction(
+                    canAdd,
+                    checkedViaEnum && addibility == CardGetterViewController.ADDIBILITY.Same,
+                    checkedViaEnum && addibility == CardGetterViewController.ADDIBILITY.SelNum,
+                    maxSel);
+
+                switch (selAction)
                 {
-                    bool result = _vc.addToRewardView(car);
-                    if (result)
+                    case TicketSelectionAction.Add:
+                        AddAndAnnounceSelection(car, mrk, kirarity, name);
+                        break;
+
+                    case TicketSelectionAction.Deselect:
                     {
-                        ScreenReader.Say(Loc.Get("ticket_selected", name));
-                        var dBtn = _vc?.decideButton;
-                        var eBtn = _vc?.exchangeButton;
+                        bool removed = false;
+                        try { removed = _vc.delFromRewardView(car); } catch { }
+                        if (removed)
+                        {
+                            ScreenReader.Say(Loc.Get("ticket_deselected", name));
+                            DebugLogger.Log(LogCategory.Handler, "TicketExchange",
+                                $"Deselected card mrk={mrk} ({name}) mode={GetModeName()}");
+                        }
+                        else
+                        {
+                            ScreenReader.Say(Loc.Get("ticket_select_same", name));
+                        }
+                        break;
+                    }
+
+                    case TicketSelectionAction.ReplaceSingle:
+                    {
+                        try { _vc.ClearClicked(); } catch { }
+                        AddAndAnnounceSelection(car, mrk, kirarity, name);
+                        break;
+                    }
+
+                    default:
+                    {
+                        string reasonMsg = addibility switch
+                        {
+                            CardGetterViewController.ADDIBILITY.Same => Loc.Get("ticket_select_same", name),
+                            CardGetterViewController.ADDIBILITY.SelNum => Loc.Get("ticket_select_limit"),
+                            CardGetterViewController.ADDIBILITY.Cost => Loc.Get("ticket_select_cost_short", name),
+                            CardGetterViewController.ADDIBILITY.Poss => Loc.Get("ticket_select_poss_limit", name),
+                            _ => Loc.Get("ticket_activate_error"),
+                        };
                         DebugLogger.Log(LogCategory.Handler, "TicketExchange",
-                            $"Selected card mrk={mrk} kirarity={kirarity} ({name}) mode={GetModeName()} "
-                            + $"decide=(p={dBtn != null},a={dBtn?.gameObject?.activeInHierarchy == true},i={dBtn?.interactable == true}) "
-                            + $"exchange=(p={eBtn != null},a={eBtn?.gameObject?.activeInHierarchy == true},i={eBtn?.interactable == true})");
+                            $"Card not addible: mrk={mrk} ({name}) mode={GetModeName()} addibility={addibility}");
+                        ScreenReader.Say(reasonMsg);
+                        break;
                     }
-                    else
-                    {
-                        ScreenReader.Say(Loc.Get("ticket_activate_error"));
-                    }
-                }
-                else
-                {
-                    string reasonMsg = addibility switch
-                    {
-                        CardGetterViewController.ADDIBILITY.Same => Loc.Get("ticket_select_same", name),
-                        CardGetterViewController.ADDIBILITY.SelNum => Loc.Get("ticket_select_limit"),
-                        CardGetterViewController.ADDIBILITY.Cost => Loc.Get("ticket_select_cost_short", name),
-                        CardGetterViewController.ADDIBILITY.Poss => Loc.Get("ticket_select_poss_limit", name),
-                        _ => Loc.Get("ticket_activate_error"),
-                    };
-                    DebugLogger.Log(LogCategory.Handler, "TicketExchange",
-                        $"Card not addible: mrk={mrk} ({name}) mode={GetModeName()} addibility={addibility}");
-                    ScreenReader.Say(reasonMsg);
                 }
 
                 _operationCooldown = OperationCooldownTime;
@@ -580,12 +604,17 @@ namespace DuelLinksAccess
                         break;
 
                     default: // Reject
+                    {
+                        int selCount = GetSelectedCount();
                         DebugLogger.Log(LogCategory.Handler, "TicketExchange",
-                            $"Confirm rejected (mode={GetModeName()}): "
+                            $"Confirm rejected (mode={GetModeName()}, selected={selCount}): "
                             + $"decide(present={decidePresent}, active={decideActive}, interactable={decideInteractable}) "
                             + $"exchange(present={exchangePresent}, active={exchangeActive}, interactable={exchangeInteractable})");
-                        ScreenReader.Say(Loc.Get("ticket_nothing_to_exchange"));
+                        ScreenReader.Say(Loc.Get(selCount > 0
+                            ? "ticket_cannot_confirm_selected"
+                            : "ticket_nothing_to_exchange"));
                         break;
+                    }
                 }
 
                 _operationCooldown = OperationCooldownTime;
@@ -687,6 +716,51 @@ namespace DuelLinksAccess
 
         #region Utilities
 
+        private void AddAndAnnounceSelection(CardAndRarity car, int mrk, long kirarity, string name)
+        {
+            bool result = _vc.addToRewardView(car);
+            if (!result)
+            {
+                ScreenReader.Say(Loc.Get("ticket_activate_error"));
+                return;
+            }
+
+            var dBtn = _vc?.decideButton;
+            var eBtn = _vc?.exchangeButton;
+            bool dPresent = dBtn != null;
+            bool dActive = dPresent && dBtn.gameObject?.activeInHierarchy == true;
+            bool dInteract = dActive && dBtn.interactable;
+            bool ePresent = eBtn != null;
+            bool eActive = ePresent && eBtn.gameObject?.activeInHierarchy == true;
+            bool eInteract = eActive && eBtn.interactable;
+
+            var confirmAction = TicketExchangePolicy.ChooseAction(
+                dPresent, dActive, dInteract,
+                ePresent, eActive, eInteract);
+
+            bool cannotConfirmTrader = IsTraderMode() && confirmAction == TicketExchangeAction.Reject;
+            ScreenReader.Say(Loc.Get(cannotConfirmTrader
+                ? "ticket_selected_cannot_confirm"
+                : "ticket_selected", name));
+
+            DebugLogger.Log(LogCategory.Handler, "TicketExchange",
+                $"Selected card mrk={mrk} kirarity={kirarity} ({name}) mode={GetModeName()} "
+                + $"decide=(p={dPresent},a={dActive},i={dInteract}) "
+                + $"exchange=(p={ePresent},a={eActive},i={eInteract})");
+        }
+
+        private int GetSelectedCount()
+        {
+            try { return _vc?.selList?.Count ?? 0; }
+            catch { return 0; }
+        }
+
+        private int GetModeInt()
+        {
+            try { return _vc != null ? (int)_vc.Mode : -1; }
+            catch { return -1; }
+        }
+
         private string GetModeName()
         {
             try
@@ -740,9 +814,6 @@ namespace DuelLinksAccess
                 var ip = info.itemParam;
                 if (ip != null && ip.Length > 0)
                 {
-                    int itemPoss = 0;
-                    try { itemPoss = info.ItemPoss(); } catch { }
-
                     for (int i = 0; i < ip.Length; i++)
                     {
                         var entry = ip[i];
@@ -756,9 +827,15 @@ namespace DuelLinksAccess
                         if (string.IsNullOrWhiteSpace(itemName)) itemName = $"item {itemId}";
 
                         if (verbose)
+                        {
+                            int itemPoss = 0;
+                            try { itemPoss = ItemUtil.GetNum(itemId); } catch { }
                             parts.Add(Loc.Get("trader_cost_item_poss", itemName, itemUse, itemPoss));
+                        }
                         else
+                        {
                             parts.Add(Loc.Get("trader_cost_item", itemName, itemUse));
+                        }
                     }
                 }
 

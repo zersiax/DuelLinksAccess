@@ -79,5 +79,19 @@ namespace DuelLinksAccess
 
             return TraderListOpenAction.OpenViaCardTap;
         }
+
+        /// <summary>
+        /// Maps a Card Trader Type.List entry's rareId (Kirarity level, not R/SR/UR
+        /// card rarity) to its localization key: 1 = Regular Inventory (CardTrader),
+        /// 2 = Upgrade to Glossy (TrChgKira2), 3 = Upgrade to Prismatic (TrChgKira3).
+        /// Returns null for unknown values so callers can fall back cleanly.
+        /// </summary>
+        public static string GetListLocKey(long rareId) => rareId switch
+        {
+            1 => "trader_list_regular",
+            2 => "trader_list_glossy",
+            3 => "trader_list_prismatic",
+            _ => null,
+        };
     }
 }

@@ -1134,9 +1134,6 @@ namespace DuelLinksAccess
                 var ip = item.itemParam;
                 if (ip != null && ip.Length > 0)
                 {
-                    int itemPoss = 0;
-                    try { itemPoss = item.ItemPoss(); } catch { }
-
                     for (int i = 0; i < ip.Length; i++)
                     {
                         var entry = ip[i];
@@ -1150,9 +1147,15 @@ namespace DuelLinksAccess
                         if (string.IsNullOrWhiteSpace(itemName)) itemName = $"item {itemId}";
 
                         if (verbose)
+                        {
+                            int itemPoss = 0;
+                            try { itemPoss = ItemUtil.GetNum(itemId); } catch { }
                             parts.Add(Loc.Get("trader_cost_item_poss", itemName, itemUse, itemPoss));
+                        }
                         else
+                        {
                             parts.Add(Loc.Get("trader_cost_item", itemName, itemUse));
+                        }
                     }
                 }
             }
@@ -1248,7 +1251,12 @@ namespace DuelLinksAccess
                     return TypeFallbackName(type);
 
                 case CardTraderInfoBase.Type.List:
-                    return Loc.Get("trader_rarity_list", RarityLabel(item.rareId));
+                {
+                    string listKey = TradeExecutionPolicy.GetListLocKey(item.rareId);
+                    return listKey != null
+                        ? Loc.Get(listKey)
+                        : Loc.Get("trader_rarity_list", $"Rarity {item.rareId}");
+                }
 
                 case CardTraderInfoBase.Type.Chroniclizer:
                     return Loc.Get("trader_chroniclizer");
@@ -1278,14 +1286,6 @@ namespace DuelLinksAccess
             CardTraderInfoBase.Type.BoxChip     => Loc.Get("trader_box_chip"),
             CardTraderInfoBase.Type.RespectOrb  => Loc.Get("trader_respect_orb"),
             _                                   => Loc.Get("duel_unknown_card"),
-        };
-
-        private static string RarityLabel(long rareId) => rareId switch
-        {
-            1 => "Rare",
-            2 => "Super Rare",
-            3 => "Ultra Rare",
-            _ => $"Rarity {rareId}",
         };
 
         private static string GetCardName(int mrk)
