@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using UnityEngine;
 using Il2CppYgomGame.CardList;
 using Il2CppYgomGame.Deck;
+using Il2CppYgomGame.Single;
+using Il2CppYgomGame.Utility;
 
 namespace DuelLinksAccess
 {
@@ -189,7 +191,8 @@ namespace DuelLinksAccess
             string modeName = GetModeName();
             if (_cardIds.Count > 0)
             {
-                ScreenReader.Say(Loc.Get("ticket_entered", _cardIds.Count));
+                string introKey = IsTraderMode() ? "ticket_trader_entered" : "ticket_entered";
+                ScreenReader.Say(Loc.Get(introKey, _cardIds.Count));
                 AnnounceCurrentCard(queued: true);
             }
             else
@@ -305,6 +308,26 @@ namespace DuelLinksAccess
 
                     DebugLogger.Log(LogCategory.Handler, "TicketExchange",
                         $"Loaded {_cardIds.Count} cards from choiceList");
+                    return;
+                }
+
+                // Final fallback: read the active filtered/sorted choice data
+                // directly (used by CardTrader Regular Inventory / BoxChip modes).
+                var choiceData = _vc.mainChoiceData;
+                if (choiceData != null)
+                {
+                    int n = choiceData.GetListNum();
+                    for (int i = 0; i < n; i++)
+                    {
+                        var car = choiceData.GetListItem(i);
+                        if (car.Mrk <= 0) continue;
+                        _cardIds.Add(car.Mrk);
+                        _cardKirarities.Add(car.Kirarity);
+                    }
+
+                    if (_cardIds.Count > 0)
+                        DebugLogger.Log(LogCategory.Handler, "TicketExchange",
+                            $"Loaded {_cardIds.Count} cards from mainChoiceData");
                 }
             }
             catch (Exception ex)
@@ -451,15 +474,34 @@ namespace DuelLinksAccess
                 // exchange later rejects and the game hard-resets to title.
                 var car = new CardAndRarity(mrk, kirarity);
 
-                // Check if addible
-                if (_vc.isAddible(car))
+                // Check why a card can or cannot be added so the user gets
+                // specific feedback (already selected, insufficient materials,
+                // selection limit, max copies) instead of a generic error.
+                var addibility = CardGetterViewController.ADDIBILITY.Addible;
+                bool checkedViaEnum = false;
+                try
+                {
+                    addibility = _vc.checkAddibility(car);
+                    checkedViaEnum = true;
+                }
+                catch { }
+
+                bool canAdd = checkedViaEnum
+                    ? addibility == CardGetterViewController.ADDIBILITY.Addible
+                    : _vc.isAddible(car);
+
+                if (canAdd)
                 {
                     bool result = _vc.addToRewardView(car);
                     if (result)
                     {
                         ScreenReader.Say(Loc.Get("ticket_selected", name));
+                        var dBtn = _vc?.decideButton;
+                        var eBtn = _vc?.exchangeButton;
                         DebugLogger.Log(LogCategory.Handler, "TicketExchange",
-                            $"Selected card mrk={mrk} kirarity={kirarity} ({name})");
+                            $"Selected card mrk={mrk} kirarity={kirarity} ({name}) mode={GetModeName()} "
+                            + $"decide=(p={dBtn != null},a={dBtn?.gameObject?.activeInHierarchy == true},i={dBtn?.interactable == true}) "
+                            + $"exchange=(p={eBtn != null},a={eBtn?.gameObject?.activeInHierarchy == true},i={eBtn?.interactable == true})");
                     }
                     else
                     {
@@ -468,7 +510,17 @@ namespace DuelLinksAccess
                 }
                 else
                 {
-                    ScreenReader.Say(Loc.Get("ticket_activate_error"));
+                    string reasonMsg = addibility switch
+                    {
+                        CardGetterViewController.ADDIBILITY.Same => Loc.Get("ticket_select_same", name),
+                        CardGetterViewController.ADDIBILITY.SelNum => Loc.Get("ticket_select_limit"),
+                        CardGetterViewController.ADDIBILITY.Cost => Loc.Get("ticket_select_cost_short", name),
+                        CardGetterViewController.ADDIBILITY.Poss => Loc.Get("ticket_select_poss_limit", name),
+                        _ => Loc.Get("ticket_activate_error"),
+                    };
+                    DebugLogger.Log(LogCategory.Handler, "TicketExchange",
+                        $"Card not addible: mrk={mrk} ({name}) mode={GetModeName()} addibility={addibility}");
+                    ScreenReader.Say(reasonMsg);
                 }
 
                 _operationCooldown = OperationCooldownTime;
@@ -497,16 +549,24 @@ namespace DuelLinksAccess
                 var decideBtn = _vc?.decideButton;
                 var exchangeBtn = _vc?.exchangeButton;
 
+                bool decidePresent = decideBtn != null;
+                bool decideActive = decidePresent && decideBtn.gameObject?.activeInHierarchy == true;
+                bool decideInteractable = decideActive && decideBtn.interactable;
+
+                bool exchangePresent = exchangeBtn != null;
+                bool exchangeActive = exchangePresent && exchangeBtn.gameObject?.activeInHierarchy == true;
+                bool exchangeInteractable = exchangeActive && exchangeBtn.interactable;
+
                 var action = TicketExchangePolicy.ChooseAction(
-                    decideBtn != null, decideBtn?.interactable == true,
-                    exchangeBtn != null, exchangeBtn?.interactable == true);
+                    decidePresent, decideActive, decideInteractable,
+                    exchangePresent, exchangeActive, exchangeInteractable);
 
                 switch (action)
                 {
                     case TicketExchangeAction.ConfirmViaDecide:
                         _vc.DecideClicked();
                         DebugLogger.Log(LogCategory.Handler, "TicketExchange",
-                            "Confirmed via decideButton (DecideClicked)");
+                            $"Confirmed via decideButton (DecideClicked), mode={GetModeName()}");
                         _awaitingExchangeResult = true;
                         _exchangeDialogSeen = false;
                         break;
@@ -514,17 +574,16 @@ namespace DuelLinksAccess
                     case TicketExchangeAction.InvokeExchangeButton:
                         exchangeBtn.onClick.Invoke();
                         DebugLogger.Log(LogCategory.Handler, "TicketExchange",
-                            "Confirmed via exchangeButton");
+                            $"Confirmed via exchangeButton, mode={GetModeName()}");
                         _awaitingExchangeResult = true;
                         _exchangeDialogSeen = false;
                         break;
 
                     default: // Reject
                         DebugLogger.Log(LogCategory.Handler, "TicketExchange",
-                            $"Confirm rejected: decide(present={decideBtn != null}, " +
-                            $"interactable={decideBtn?.interactable == true}) " +
-                            $"exchange(present={exchangeBtn != null}, " +
-                            $"interactable={exchangeBtn?.interactable == true})");
+                            $"Confirm rejected (mode={GetModeName()}): "
+                            + $"decide(present={decidePresent}, active={decideActive}, interactable={decideInteractable}) "
+                            + $"exchange(present={exchangePresent}, active={exchangeActive}, interactable={exchangeInteractable})");
                         ScreenReader.Say(Loc.Get("ticket_nothing_to_exchange"));
                         break;
                 }
@@ -610,6 +669,12 @@ namespace DuelLinksAccess
             int total = _cardIds.Count;
 
             string cardText = verbose ? CardFormatter.FormatVerbose(mrk) : CardFormatter.FormatCompact(mrk);
+            if (IsTraderMode())
+            {
+                string costText = FormatTraderCardCost(mrk, verbose);
+                if (!string.IsNullOrEmpty(costText))
+                    cardText += ", " + costText;
+            }
             string announcement = Loc.Get("ticket_card_position", pos, total, cardText);
 
             if (queued)
@@ -630,6 +695,79 @@ namespace DuelLinksAccess
                 return _vc.Mode.ToString();
             }
             catch { return "Unknown"; }
+        }
+
+        private bool IsTraderMode()
+        {
+            try { return _vc != null && _vc.isTraderMode(); }
+            catch { return false; }
+        }
+
+        private string FormatTraderCardCost(int mrk, bool verbose)
+        {
+            try
+            {
+                CardTraderInfoBase info = null;
+                try { info = _vc?.mainChoiceData?.GetCardTraderInfo(mrk); } catch { }
+                if (info == null)
+                {
+                    try { info = CardGetterViewController.createInfoBase(mrk); } catch { }
+                }
+                if (info == null) return "";
+
+                var parts = new List<string>();
+                bool goldShort = false, itemShort = false, cardShort = false;
+                try { goldShort = info.IsGoldShort(); } catch { }
+                try { itemShort = info.IsItemShort(); } catch { }
+                try { cardShort = info.IsCardShort() == CardTraderInfoBase.CardShortage.Shortage; } catch { }
+                bool canTrade = !goldShort && !itemShort && !cardShort;
+                parts.Add(canTrade ? Loc.Get("trader_can_trade") : Loc.Get("trader_cannot_trade"));
+
+                if (info.goldUse > 0)
+                {
+                    if (verbose)
+                    {
+                        int goldPoss = 0;
+                        try { goldPoss = info.GoldPoss(); } catch { }
+                        parts.Add(Loc.Get("trader_cost_gold_poss", info.goldUse, goldPoss));
+                    }
+                    else
+                    {
+                        parts.Add(Loc.Get("trader_cost_gold", info.goldUse));
+                    }
+                }
+
+                var ip = info.itemParam;
+                if (ip != null && ip.Length > 0)
+                {
+                    int itemPoss = 0;
+                    try { itemPoss = info.ItemPoss(); } catch { }
+
+                    for (int i = 0; i < ip.Length; i++)
+                    {
+                        var entry = ip[i];
+                        if (entry == null || entry.Length < 2) continue;
+                        int itemId = entry[0];
+                        int itemUse = entry[1];
+                        if (itemId <= 0 || itemUse <= 0) continue;
+
+                        string itemName = "";
+                        try { itemName = ItemUtil.GetName(itemId) ?? ""; } catch { }
+                        if (string.IsNullOrWhiteSpace(itemName)) itemName = $"item {itemId}";
+
+                        if (verbose)
+                            parts.Add(Loc.Get("trader_cost_item_poss", itemName, itemUse, itemPoss));
+                        else
+                            parts.Add(Loc.Get("trader_cost_item", itemName, itemUse));
+                    }
+                }
+
+                return string.Join(", ", parts);
+            }
+            catch
+            {
+                return "";
+            }
         }
 
         #endregion
