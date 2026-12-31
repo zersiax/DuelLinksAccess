@@ -194,6 +194,11 @@ namespace DuelLinksAccess
                 + $"(context={(_hasGoldButton ? "conversion" : (IsReadOnlyBrowseMode() ? "readonly" : "card-select"))})");
         }
 
+        internal void DeactivateIfActive()
+        {
+            if (_wasActive) Deactivate();
+        }
+
         private void Deactivate()
         {
             _wasActive = false;

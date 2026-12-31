@@ -80,7 +80,8 @@ public sealed class TicketExchangePolicyTests
     [InlineData(TicketExchangePolicy.ModeTrChgKira2, true, "ticket_trader_glossy_entered")]
     [InlineData(TicketExchangePolicy.ModeTrChgKira3, true, "ticket_trader_prismatic_entered")]
     [InlineData(TicketExchangePolicy.ModeBoxChip, true, "ticket_boxchip_entered")]
-    [InlineData(12, true, "ticket_trader_entered")]
+    [InlineData(TicketExchangePolicy.ModeRespectOrb, true, "ticket_respectorb_entered")]
+    [InlineData(99, true, "ticket_trader_entered")]
     [InlineData(0, false, "ticket_entered")]
     public void GetModeIntroLocKey_MatchesCardGetterMode(int mode, bool isTraderMode, string expected)
     {

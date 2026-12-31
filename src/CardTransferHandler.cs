@@ -210,6 +210,11 @@ namespace DuelLinksAccess
             DebugLogger.Log(LogCategory.Handler, "CardTransfer", $"Activated: info='{info}'");
         }
 
+        internal void DeactivateIfActive()
+        {
+            if (_wasActive) Deactivate();
+        }
+
         private void Deactivate()
         {
             _wasActive = false;

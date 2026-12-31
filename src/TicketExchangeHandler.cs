@@ -941,6 +941,10 @@ namespace DuelLinksAccess
                         try { info = _vc?.infoBase; } catch { }
                     }
                 }
+                if (info == null && GetModeInt() == TicketExchangePolicy.ModeRespectOrb)
+                {
+                    try { info = _vc?.mainChoiceData?.GetRespectOrbCardInfo(mrk); } catch { }
+                }
                 if (info == null)
                 {
                     try { info = CardGetterViewController.createInfoBase(mrk); } catch { }

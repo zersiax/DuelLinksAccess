@@ -152,6 +152,11 @@ namespace DuelLinksAccess
             DebugLogger.Log(LogCategory.Handler, "CardTrader", $"Activated GO={goName}");
         }
 
+        internal void DeactivateIfActive()
+        {
+            if (_wasActive) Deactivate();
+        }
+
         private void Deactivate()
         {
             _wasActive = false;
@@ -1104,6 +1109,20 @@ namespace DuelLinksAccess
                 {
                     parts.Add(Loc.Get("trader_opens_picker"));
                 }
+            }
+            else if (item.itemType == CardTraderInfoBase.Type.RespectOrb)
+            {
+                // RespectOrb tiles carry no itemParam cost of their own; each
+                // card inside the Respect Orb screen costs 30 orbs. Report the
+                // player's current orb balance rather than a misleading bare
+                // "can trade".
+                int owned = -1;
+                if (item.itemId > 0)
+                {
+                    try { owned = ItemUtil.GetNum(item.itemId); } catch { }
+                }
+                if (owned >= 0)
+                    parts.Add(Loc.Get("catalog_own_count", owned));
             }
             else
             {

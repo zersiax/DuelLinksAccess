@@ -36,6 +36,7 @@ namespace DuelLinksAccess
         public const int ModeExChgKira2 = 4;
         public const int ModeExChgKira3 = 5;
         public const int ModeBoxChip = 10;
+        public const int ModeRespectOrb = 12;
         /// <summary>
         /// Decides how — and whether — to submit a CardGetter confirmation.
         ///
@@ -123,6 +124,7 @@ namespace DuelLinksAccess
             ModeTrChgKira2 or ModeExChgKira2 => "ticket_trader_glossy_entered",
             ModeTrChgKira3 or ModeExChgKira3 => "ticket_trader_prismatic_entered",
             ModeBoxChip => "ticket_boxchip_entered",
+            ModeRespectOrb => "ticket_respectorb_entered",
             _ => isTraderMode ? "ticket_trader_entered" : "ticket_entered",
         };
 
