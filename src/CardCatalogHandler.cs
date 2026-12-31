@@ -183,17 +183,20 @@ namespace DuelLinksAccess
             }
 
             // The conversion hint (B for batch conversion) only fits the
-            // goldButton catalog; the card-select picker gets its own.
-            ScreenReader.Say(IsObtainedList() ? DescribeObtainedList()
-                : Loc.Get(_hasGoldButton ? "catalog_entered" : "catalog_entered_select"));
-            // goldButton present => card->gold conversion catalog. Absent => the
-            // shared SelProcess card-select picker, which several trader flows
-            // reuse (ChangeCard "give a card for this", and Chronicle "Special
-            // Processing" cosmetic customization). We can't yet tell those apart
-            // from the VC alone, so keep the label neutral.
+            // goldButton catalog; view-only browse lists (such as BoxChip
+            // preview) and card-select pickers each get their own intro.
+            string introKey = _hasGoldButton
+                ? "catalog_entered"
+                : (IsReadOnlyBrowseMode() ? "catalog_entered_readonly" : "catalog_entered_select");
+            ScreenReader.Say(IsObtainedList() ? DescribeObtainedList() : Loc.Get(introKey));
             DebugLogger.Log(LogCategory.Handler, "CardCatalog",
                 $"Activated GO={goName}, mode={_prevMode}, goldButton={_hasGoldButton} "
-                + $"(context={(_hasGoldButton ? "conversion" : "card-select")})");
+                + $"(context={(_hasGoldButton ? "conversion" : (IsReadOnlyBrowseMode() ? "readonly" : "card-select"))})");
+        }
+
+        internal void DeactivateIfActive()
+        {
+            if (_wasActive) Deactivate();
         }
 
         private void Deactivate()
@@ -522,10 +525,18 @@ namespace DuelLinksAccess
             }
 
             if (InputManager.TryConsumeKeyDown(KeyCode.Return)
-                || InputManager.TryConsumeKeyDown(KeyCode.KeypadEnter)
-                || InputManager.TryConsumeKeyDown(KeyCode.Space))
+                || InputManager.TryConsumeKeyDown(KeyCode.KeypadEnter))
             {
                 if (IsObtainedList()) ContinueFromObtainedList();
+                else if (IsReadOnlyBrowseMode()) InspectReadOnlyCard();
+                else ActivateFocused();
+                return;
+            }
+
+            if (InputManager.TryConsumeKeyDown(KeyCode.Space))
+            {
+                if (IsObtainedList()) ContinueFromObtainedList();
+                else if (IsReadOnlyBrowseMode()) ScreenReader.Say(Loc.Get("catalog_readonly_hint"));
                 else ActivateFocused();
                 return;
             }
@@ -793,6 +804,37 @@ namespace DuelLinksAccess
                     + $"interactable={interact}, mode={GetCurrentMode()}) — commit tap did not register");
                 ScreenReader.Say(Loc.Get("catalog_card_not_selectable"));
             }
+        }
+
+        private bool IsReadOnlyBrowseMode()
+        {
+            return CardCatalogModePolicy.IsReadOnlyBrowseMode((int)GetCurrentMode(), _hasGoldButton);
+        }
+
+        /// <summary>
+        /// In view-only card lists (such as the Box Chip preview list opened via
+        /// confirmListButton), Enter syncs the visual detail pane and reads the
+        /// full card description instead of falsely announcing a trade selection.
+        /// </summary>
+        private void InspectReadOnlyCard()
+        {
+            if (_cooldown > 0f || _vc == null) return;
+            _cachedListNum = SafeGetListNum();
+            if (_cachedListNum == 0)
+            {
+                ScreenReader.Say(Loc.Get("catalog_no_cards"));
+                return;
+            }
+            if (_focusIndex < 0 || _focusIndex >= _cachedListNum) _focusIndex = 0;
+
+            int mrk = SafeGetListItemMrk(_focusIndex);
+            var cell = FindCellByMrk(mrk);
+            if (cell != null)
+            {
+                try { _vc.cardClicked(cell); } catch { }
+            }
+            _cooldown = CooldownTime;
+            AnnounceCurrentCard(verbose: true);
         }
 
         private void OpenDetail()
@@ -1465,11 +1507,11 @@ namespace DuelLinksAccess
             {
                 parts.Add(goldable ? Loc.Get("catalog_convertible") : Loc.Get("catalog_not_convertible"));
             }
-            else if (GetCurrentMode() != CardListViewController.MODE.List)
+            else if (CardCatalogModePolicy.ShouldAnnounceSelectableState((int)GetCurrentMode(), _hasGoldButton))
             {
-                // ChangeCard exchange list (MODE.List): every entry is one of
-                // the offered cards, so "can be used" would read on all of them
-                // and carry nothing — announced only in the source pickers.
+                // Source-picker eligibility ("can be used") applies only to
+                // Special Processing pickers. In view-only lists like BoxChip,
+                // IsCardSrcButtonActivate checks the "How to Obtain" button.
                 bool selectable = false;
                 try { selectable = _vc?.IsCardSrcButtonActivate(mrk) ?? false; } catch { }
                 parts.Add(selectable ? Loc.Get("catalog_selectable") : Loc.Get("catalog_not_selectable"));

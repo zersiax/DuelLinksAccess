@@ -115,16 +115,17 @@ namespace DuelLinksAccess
             result = TryHtjsonNodeData(go);
             if (result != null) return result;
 
-            // 7. ButtonSet → sibling TextArea association
-            result = TryButtonSetSiblingText(go);
-            if (result != null) return result;
-
-            // 8. Child YgomTextAccessor components
+            // 7. Child YgomTextAccessor components (own text takes priority over sibling lookup)
             result = TryChildYgomTextAccessors(go);
             if (result != null) return result;
 
-            // 9. Child Unity Text components
+            // 8. Child Unity Text components
             result = TryChildUnityText(go);
+            if (result != null) return result;
+
+            // 9. ButtonSet → sibling TextArea association (only when the button
+            //    has no text of its own, and never borrowing from a peer button)
+            result = TryButtonSetSiblingText(go);
             if (result != null) return result;
 
             // 10. Parent/sibling text — button may have its label nearby
@@ -893,7 +894,7 @@ namespace DuelLinksAccess
                     if (yta == null) continue;
                     if (yta.gameObject == null || !yta.gameObject.activeInHierarchy) continue;
                     string t = StripRichText(yta.text);
-                    if (IsValidLabel(t)) return t;
+                    if (IsValidLabel(t) && !IsPlaceholderText(t)) return t;
                 }
             }
             catch { }
@@ -917,7 +918,7 @@ namespace DuelLinksAccess
                     if (text.gameObject == null
                         || !text.gameObject.activeInHierarchy) continue;
                     string t = StripRichText(text.text);
-                    if (IsValidLabel(t)) return t;
+                    if (IsValidLabel(t) && !IsPlaceholderText(t)) return t;
                 }
             }
             catch { }
@@ -1825,7 +1826,12 @@ namespace DuelLinksAccess
                 if (myIndex > 0)
                 {
                     var prevSibling = parent.GetChild(myIndex - 1);
-                    if (prevSibling != null)
+                    if (prevSibling != null
+                        && DialogControlPolicy.CanBorrowSiblingLabel(
+                            goName,
+                            selfHasOwnLabel: false,
+                            prevSibling.name,
+                            prevSibling.GetComponent<Selectable>() != null))
                     {
                         string text = ExtractTextFromTransform(prevSibling);
                         if (text != null && !IsPlaceholderText(text))
@@ -1841,7 +1847,12 @@ namespace DuelLinksAccess
                 if (myIndex < parent.childCount - 1)
                 {
                     var nextSibling = parent.GetChild(myIndex + 1);
-                    if (nextSibling != null)
+                    if (nextSibling != null
+                        && DialogControlPolicy.CanBorrowSiblingLabel(
+                            goName,
+                            selfHasOwnLabel: false,
+                            nextSibling.name,
+                            nextSibling.GetComponent<Selectable>() != null))
                     {
                         string text = ExtractTextFromTransform(nextSibling);
                         if (text != null && !IsPlaceholderText(text))

@@ -357,18 +357,37 @@ namespace DuelLinksAccess
             _shopHandler?.Update();
             if (_shopHandler?.IsActive == true) return;
 
-            // Ticket exchange handler — intercepts CardGetterViewController screens
+            // Ticket exchange handler — intercepts CardGetterViewController screens.
+            // Content-stack handlers below are mutually exclusive with CardGetter;
+            // deactivate any that were still active on a 0-frame push (e.g.
+            // CardTrader2 -> RespectOrb CardGetter) so pressing Escape cleanly
+            // re-activates and announces the return to Card Trader.
             _ticketExchangeHandler?.Update();
-            if (_ticketExchangeHandler?.IsActive == true) return;
+            if (_ticketExchangeHandler?.IsActive == true)
+            {
+                _cardTraderHandler?.DeactivateIfActive();
+                _cardCatalogHandler?.DeactivateIfActive();
+                _cardTransferHandler?.DeactivateIfActive();
+                return;
+            }
 
             // Card Trader handler — intercepts CardTraderViewController2 screens
             _cardTraderHandler?.Update();
-            if (_cardTraderHandler?.IsActive == true) return;
+            if (_cardTraderHandler?.IsActive == true)
+            {
+                _cardCatalogHandler?.DeactivateIfActive();
+                _cardTransferHandler?.DeactivateIfActive();
+                return;
+            }
 
             // Card Catalog handler — intercepts CardListViewController in SelProcess mode
             // (conversion catalog opened from Card Trader when eligible cards exist)
             _cardCatalogHandler?.Update();
-            if (_cardCatalogHandler?.IsActive == true) return;
+            if (_cardCatalogHandler?.IsActive == true)
+            {
+                _cardTransferHandler?.DeactivateIfActive();
+                return;
+            }
 
             // Duel Studio Skill List — virtualized list read from its data
             _skillListHandler?.Update();

@@ -301,6 +301,8 @@ namespace DuelLinksAccess
             _english["catalog_obtained_count"] = "{0} cards";
             _english["catalog_obtained_continue"] = "Continue";
             _english["catalog_entered_select"] = "Card list. Left right to browse, C for description, Tab for filters and menu.";
+            _english["catalog_entered_readonly"] = "Card list, view only. Left right to browse, Enter or C for description, Tab for filters and menu.";
+            _english["catalog_readonly_hint"] = "This is a view-only card list. Press Escape to go back.";
             _english["transfer_loading"] = "Loading exchange cards, please wait.";
             _english["transfer_load_failed"] = "The exchange list didn't load. Press Escape and try again.";
             _english["transfer_cost_shortage"] = "You own {1} of {0}, but this exchange needs {2}. You can't make this trade. Press Escape to go back.";
@@ -354,6 +356,9 @@ namespace DuelLinksAccess
             _english["trader_gold_unknown"] = "Gold balance unavailable";
             _english["trader_goto_catalog"] = "Opening conversion catalog";
             _english["trader_rarity_list"] = "{0} card list";
+            _english["trader_list_regular"] = "Regular Inventory";
+            _english["trader_list_glossy"] = "Upgrade to Glossy";
+            _english["trader_list_prismatic"] = "Upgrade to Prismatic";
             _english["trader_chroniclizer"] = "Chroniclizer";
             _english["trader_process"] = "Card Process";
             _english["trader_change_skill"] = "Change Skill";
@@ -911,14 +916,27 @@ namespace DuelLinksAccess
             // ===== TICKET EXCHANGE =====
             _english["screen_ticket_exchange"] = "Ticket Exchange";
             _english["ticket_entered"] = "Ticket Exchange. {0} cards available. Left right to browse, Enter to select.";
+            _english["ticket_trader_entered"] = "Card Trader list. {0} cards available. Left right to browse, Enter to select, Space to confirm.";
+            _english["ticket_trader_regular_entered"] = "Regular Inventory. {0} cards available. Left right to browse, F filter, Control F search, Enter to select, Space to confirm.";
+            _english["ticket_trader_glossy_entered"] = "Upgrade to Glossy. {0} cards available. Left right to browse, Enter to select, Space to confirm.";
+            _english["ticket_trader_prismatic_entered"] = "Upgrade to Prismatic. {0} cards available. Left right to browse, Enter to select, Space to confirm.";
+            _english["ticket_boxchip_entered"] = "BOX Chip Exchange. {0} cards available. Left right to browse, F filter, Control F search, Enter to select, Space to confirm.";
+            _english["ticket_respectorb_entered"] = "Respect Orb Exchange. {0} cards available. Left right to browse, F filter, Control F search, Enter to select, Space to confirm.";
+            _english["ticket_filter_count"] = "{0} cards";
             _english["ticket_card_position"] = "{2}, {0} of {1}";
             _english["ticket_count"] = "{0} tickets remaining";
             _english["ticket_no_cards"] = "No cards available for exchange";
             _english["ticket_selected"] = "{0} selected";
+            _english["ticket_selected_cannot_confirm"] = "{0} selected, not enough materials to trade";
             _english["ticket_deselected"] = "{0} deselected";
+            _english["ticket_select_same"] = "{0} is already selected. Press Space to confirm.";
+            _english["ticket_select_limit"] = "Selection limit reached. Press Space to confirm.";
+            _english["ticket_select_cost_short"] = "Not enough materials to trade for {0}.";
+            _english["ticket_select_poss_limit"] = "You already own the maximum copies of {0}.";
             _english["ticket_exchange_confirm"] = "Exchange confirmed";
             _english["ticket_activate_error"] = "Could not complete exchange";
             _english["ticket_nothing_to_exchange"] = "Nothing to confirm yet. Select a card first.";
+            _english["ticket_cannot_confirm_selected"] = "Cannot confirm exchange. You may not have enough materials for the selected card.";
         }
 
         #endregion

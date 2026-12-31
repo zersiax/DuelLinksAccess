@@ -45,4 +45,16 @@ public sealed class CardProgressionFormatterTests
 
         Assert.Equal("ATK 2500 DEF 2100", result);
     }
+
+    [Theory]
+    [InlineData(0, 65535, 0, "ATK 0 DEF ?")]
+    [InlineData(65535, 65535, 0, "ATK ? DEF ?")]
+    [InlineData(-1, -1, 0, "ATK ? DEF ?")]
+    [InlineData(65535, 0, 2, "ATK ?")]
+    public void FormatCombatStats_FormatsUnknownStatSentinelsAsQuestionMark(
+        int attack, int defense, int link, string expected)
+    {
+        Assert.Equal(expected, CardProgressionFormatter.FormatCombatStats(
+            attack, defense, link));
+    }
 }

@@ -185,6 +185,13 @@ namespace DuelLinksAccess
                 }
             }
 
+            // Keep game InputFields unfocused while DialogHandler owns navigation
+            // (e.g. SearchSettingViewController auto-focuses its search box on
+            // open; leaving it focused makes Unity intercept Enter and submit/
+            // close the dialog before TextEntry can start).
+            if (!_textEntry.IsActive)
+                TextEntry.DefocusActiveField();
+
             // Post-activation rescan: after clicking a button, check if a new
             // dialog was pushed on top (e.g. Privacy Notice opens policy viewer)
             if (_postActivationRescanDelay >= 0f)
@@ -2407,7 +2414,17 @@ namespace DuelLinksAccess
                     || (itemSelectable?.GetComponent<Toggle>() != null && IsRefinedDialog(GetTopVcRoot(_activeManager))))
                     _relabelDelay = 0.3f; // announces the new state
                 else
+                {
                     ScreenReader.Say(item.Label);
+                    // Selecting a search history entry fills the search box and
+                    // flips ApplyOrClose from CLOSE -> SEARCH; refresh labels
+                    // silently so the user hears the updated button label.
+                    if (item.Go.name.StartsWith("SearchHistoryItem", StringComparison.Ordinal))
+                    {
+                        _relabelSilent = true;
+                        _relabelDelay = 0.3f;
+                    }
+                }
 
                 // Schedule a post-activation rescan to detect stacked dialogs
                 // (e.g. clicking "Privacy Notice" opens a new dialog on top)
@@ -2468,34 +2485,6 @@ namespace DuelLinksAccess
                         return true;
                     }
                     MelonLogger.Msg("[Dialog] PolicySettingsDialogVC not found in stack, falling back to click");
-                }
-
-                // ConfirmDialogViewController (ticket exchange, card trader, etc.)
-                // Both "btn" GOs share the same onClick handler, so Button.onClick.Invoke()
-                // always triggers YES/TRADE. We need OnClickedNo() / OnClickedYes() directly.
-                var confirmVc = FindVcInStack<
-                    Il2CppYgomGame.Menu.ConfirmDialogViewController>("dialog");
-                if (confirmVc != null)
-                {
-                    // Determine which button by label
-                    string label = item.Label?.ToUpperInvariant() ?? "";
-                    if (label == "NO" || label == "CANCEL" || label == "CLOSE"
-                        || label == "いいえ" || label == "キャンセル")
-                    {
-                        MelonLogger.Msg("[Dialog] ConfirmDialog: calling OnClickedNo()");
-                        confirmVc.OnClickedNo();
-                        ScreenReader.Say(item.Label);
-                        return true;
-                    }
-                    else if (label == "TRADE" || label == "YES" || label == "OK"
-                        || label == "EXCHANGE" || label == "CONFIRM"
-                        || label == "はい" || label == "交換")
-                    {
-                        MelonLogger.Msg("[Dialog] ConfirmDialog: calling OnClickedYes()");
-                        confirmVc.OnClickedYes();
-                        ScreenReader.Say(item.Label);
-                        return true;
-                    }
                 }
             }
             catch (Exception ex)

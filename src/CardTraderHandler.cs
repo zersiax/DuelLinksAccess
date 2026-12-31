@@ -71,8 +71,13 @@ namespace DuelLinksAccess
         private float _tradePollTimer;
         private const float TradePollTimeout = 1.0f;
         private CardTraderInfoBase _tradeIntendedItem;
+        private CardTraderInfoBase.Type _tradeIntendedType;
         private int _tradeIntendedId;
+        private int _tradeIntendedGId;
+        private long _tradeIntendedRareId;
         private string _tradeIntendedName = "";
+        private bool _tradePollIsList;
+        private int _tradePollFrames;
         private bool _tradePollLoggedFirst;
 
         #endregion
@@ -145,6 +150,11 @@ namespace DuelLinksAccess
 
             ScreenReader.Say(Loc.Get("trader_entered"));
             DebugLogger.Log(LogCategory.Handler, "CardTrader", $"Activated GO={goName}");
+        }
+
+        internal void DeactivateIfActive()
+        {
+            if (_wasActive) Deactivate();
         }
 
         private void Deactivate()
@@ -609,17 +619,24 @@ namespace DuelLinksAccess
                             + $"+ gotoChangeCardList({item.itemId})");
                         return;
 
-                    // Rarity-list header — drills into the R/SR/UR sub-list.
-                    case CardTraderInfoBase.Type.List:
-                        _vc.OnClickOpenList();
-                        _operationCooldown = OperationCooldownTime;
-                        ScreenReader.Say(Loc.Get("trader_selected", name));
-                        DebugLogger.Log(LogCategory.Handler, "CardTrader", "  -> OnClickOpenList");
-                        return;
-
                     case CardTraderInfoBase.Type.SoldOut:
                         ScreenReader.Say(Loc.Get("trader_sold_out"));
                         return;
+                }
+
+                // Offers that open a CardGetter card-selection screen (Regular
+                // Inventory / Glossy / Prismatic lists, BOX Chip Exchange, and
+                // Respect Orb Exchange): steer the carousel first and wait two
+                // frames for CardTraderViewController2.Update() to refresh
+                // openListItem, exchangeButton, and confirmListButton before
+                // dispatching via OnClickExchange() (or confirmListButton when
+                // exchangeButton is disabled, e.g. <100 BOX Chips).
+                if (TradeExecutionPolicy.OpensExchangeScreen((int)type))
+                {
+                    SteerCarouselToFocus();
+                    BeginSelectionPoll(item, name, isList: true);
+                    ScreenReader.Say(Loc.Get("trader_selected", name));
+                    return;
                 }
 
                 // Steer the carousel to this item. SetCurrent(index) maps 1:1 to
@@ -627,20 +644,7 @@ namespace DuelLinksAccess
                 // getCurrentItem=116) and is what actually sets the trader's
                 // selection — OnClickCard(mrk) does not. The old scroll-snap
                 // "drift" no longer occurs; getCurrentItem matches immediately.
-                var mgr = _vc.CardTrader2DMgr;
-                if (mgr != null)
-                {
-                    try { mgr.SetCurrent(_focusIndex); }
-                    catch (Exception ex2)
-                    {
-                        DebugLogger.Log(LogCategory.Handler, "CardTrader", $"SetCurrent error: {ex2.Message}");
-                    }
-                }
-
-                int curIdAfter = -1;
-                try { var c = _vc.getCurrentItem(); if (c != null) curIdAfter = c.itemId; } catch { }
-                DebugLogger.Log(LogCategory.Handler, "CardTrader",
-                    $"  -> SetCurrent({_focusIndex}); currIdx={SafeCurrIdx()}, getCurrentItem itemId={curIdAfter}");
+                SteerCarouselToFocus();
 
                 // Special-processing cells (itemId<=0: Process/Chroniclizer/
                 // ChangeSkill) open their own sub-screen. They route through the
@@ -664,13 +668,7 @@ namespace DuelLinksAccess
 
                 // Begin verifying the carousel actually settled on our item
                 // before opening the trade confirm.
-                _tradePollActive = true;
-                _tradePollTimer = 0f;
-                _tradePollLoggedFirst = false;
-                _tradeIntendedItem = item;
-                _tradeIntendedId = item.itemId;
-                _tradeIntendedName = name;
-                _operationCooldown = OperationCooldownTime;
+                BeginSelectionPoll(item, name, isList: false);
                 ScreenReader.Say(Loc.Get("trader_trading", name));
             }
             catch (Exception ex)
@@ -680,25 +678,85 @@ namespace DuelLinksAccess
             }
         }
 
+        private void SteerCarouselToFocus()
+        {
+            var mgr = _vc?.CardTrader2DMgr;
+            if (mgr != null)
+            {
+                try { mgr.SetCurrent(_focusIndex); }
+                catch (Exception ex2)
+                {
+                    DebugLogger.Log(LogCategory.Handler, "CardTrader", $"SetCurrent error: {ex2.Message}");
+                }
+            }
+
+            int curIdAfter = -1, curGIdAfter = 0;
+            long curRareAfter = 0;
+            string curTypeAfter = "?";
+            try
+            {
+                var c = _vc?.getCurrentItem();
+                if (c != null)
+                {
+                    curIdAfter = c.itemId;
+                    curGIdAfter = c.gId;
+                    curRareAfter = c.rareId;
+                    curTypeAfter = c.itemType.ToString();
+                }
+            }
+            catch { }
+
+            DebugLogger.Log(LogCategory.Handler, "CardTrader",
+                $"  -> SetCurrent({_focusIndex}); currIdx={SafeCurrIdx()}, "
+                + $"getCurrentItem=(type={curTypeAfter}, itemId={curIdAfter}, gId={curGIdAfter}, rareId={curRareAfter})");
+        }
+
+        private void BeginSelectionPoll(CardTraderInfoBase item, string name, bool isList)
+        {
+            _tradePollActive = true;
+            _tradePollTimer = 0f;
+            _tradePollFrames = 0;
+            _tradePollLoggedFirst = false;
+            _tradePollIsList = isList;
+            _tradeIntendedItem = item;
+            _tradeIntendedType = item.itemType;
+            _tradeIntendedId = item.itemId;
+            _tradeIntendedGId = item.gId;
+            _tradeIntendedRareId = item.rareId;
+            _tradeIntendedName = name;
+            _operationCooldown = OperationCooldownTime;
+        }
+
         /// <summary>
-        /// Each frame after a purchase selection: watches getCurrentItem until
-        /// the carousel actually centers our intended item, then opens the trade
-        /// confirm. If it never matches within the timeout we abort — the trade
-        /// executes for getCurrentItem, so confirming on a mismatch would trade
-        /// the wrong card.
+        /// Each frame after a purchase or rarity-list selection: watches
+        /// getCurrentItem until the carousel actually centers our intended item,
+        /// then opens the trade confirm or rarity list. If it never matches
+        /// within the timeout we abort — the trader acts on getCurrentItem, so
+        /// dispatching on a mismatch would trade or open the wrong offer.
         /// </summary>
         private void PollTradeSelection()
         {
             if (_vc == null) { CancelTradePoll(); return; }
 
             _tradePollTimer += Time.deltaTime;
+            _tradePollFrames++;
 
+            int curType = -1;
             int curId = -1;
+            int curGId = 0;
+            long curRare = 0;
             string curName = "?";
             try
             {
                 var cur = _vc.getCurrentItem();
-                if (cur != null) { curId = cur.itemId; curName = GetItemName(cur); }
+                if (cur != null)
+                {
+                    curType = (int)cur.itemType;
+                    curId = cur.itemId;
+                    curGId = cur.gId;
+                    curRare = cur.rareId;
+                    curName = GetItemName(cur);
+                }
             }
             catch { }
 
@@ -706,26 +764,41 @@ namespace DuelLinksAccess
             {
                 _tradePollLoggedFirst = true;
                 DebugLogger.Log(LogCategory.Handler, "CardTrader",
-                    $"PollTrade start: intended={_tradeIntendedId} ({_tradeIntendedName}), "
-                    + $"currIdx={SafeCurrIdx()}, getCurrentItem={curId} ({curName})");
+                    $"PollTrade start: intended=(type={_tradeIntendedType}, id={_tradeIntendedId}, "
+                    + $"gId={_tradeIntendedGId}, rare={_tradeIntendedRareId}, '{_tradeIntendedName}'), "
+                    + $"currIdx={SafeCurrIdx()}, getCurrentItem=(type={curType}, id={curId}, gId={curGId}, rare={curRare}, '{curName}')");
             }
 
-            if (curId == _tradeIntendedId)
+            bool matched = TradeExecutionPolicy.IsMatchingSelection(
+                (int)_tradeIntendedType, _tradeIntendedId, _tradeIntendedGId, _tradeIntendedRareId,
+                curType, curId, curGId, curRare);
+
+            // For rarity lists (Type.List), wait at least 2 frames after SetCurrent
+            // so CardTraderViewController2.Update() runs SetInfoWindow() and
+            // setConfirmListButton() before we read button states and dispatch.
+            if (matched && (!_tradePollIsList || _tradePollFrames >= 2))
             {
                 DebugLogger.Log(LogCategory.Handler, "CardTrader",
-                    $"PollTrade matched after {_tradePollTimer:F2}s — opening confirm");
+                    $"PollTrade matched after {_tradePollTimer:F2}s ({_tradePollFrames} frames) — "
+                    + (_tradePollIsList ? "opening rarity list" : "opening confirm"));
                 var intendedItem = _tradeIntendedItem;
                 var intendedName = _tradeIntendedName;
+                bool isList = _tradePollIsList;
                 CancelTradePoll();
-                OpenTradeConfirm(intendedItem, intendedName);
+                if (isList)
+                    OpenRarityList(intendedItem, intendedName);
+                else
+                    OpenTradeConfirm(intendedItem, intendedName);
                 return;
             }
 
             if (_tradePollTimer >= TradePollTimeout)
             {
                 DebugLogger.Log(LogCategory.Handler, "CardTrader",
-                    $"PollTrade timed out after {_tradePollTimer:F2}s — intended={_tradeIntendedId}, "
-                    + $"getCurrentItem={curId} ({curName}), currIdx={SafeCurrIdx()}; aborting to avoid wrong trade");
+                    $"PollTrade timed out after {_tradePollTimer:F2}s — intended=(type={_tradeIntendedType}, "
+                    + $"id={_tradeIntendedId}, gId={_tradeIntendedGId}, rare={_tradeIntendedRareId}), "
+                    + $"getCurrentItem=(type={curType}, id={curId}, gId={curGId}, rare={curRare}, '{curName}'), "
+                    + $"currIdx={SafeCurrIdx()}; aborting to avoid wrong trade");
                 ScreenReader.Say(Loc.Get("trader_select_failed", _tradeIntendedName));
                 CancelTradePoll();
             }
@@ -735,10 +808,79 @@ namespace DuelLinksAccess
         {
             _tradePollActive = false;
             _tradePollTimer = 0f;
+            _tradePollFrames = 0;
             _tradePollLoggedFirst = false;
+            _tradePollIsList = false;
             _tradeIntendedItem = null;
+            _tradeIntendedType = CardTraderInfoBase.Type.Card;
             _tradeIntendedId = 0;
+            _tradeIntendedGId = 0;
+            _tradeIntendedRareId = 0;
             _tradeIntendedName = "";
+        }
+
+        private void OpenRarityList(CardTraderInfoBase item, string name)
+        {
+            try
+            {
+                bool exActive = false, exInteract = false;
+                try
+                {
+                    var exBtn = _vc.exchangeButton;
+                    exActive = exBtn != null && exBtn.gameObject?.activeInHierarchy == true;
+                    exInteract = exActive && exBtn.interactable;
+                }
+                catch { }
+
+                bool clActive = false, clInteract = false;
+                string clText = "";
+                try
+                {
+                    var clBtn = _vc.confirmListButton;
+                    clActive = clBtn != null && clBtn.gameObject?.activeInHierarchy == true;
+                    clInteract = clActive && clBtn.interactable;
+                    clText = StripMarkup(_vc.confirmListText?.text ?? "");
+                }
+                catch { }
+
+                string openListInfo = "null";
+                try
+                {
+                    var oli = _vc.openListItem;
+                    if (oli != null)
+                        openListInfo = $"type={oli.itemType},gId={oli.gId},rare={oli.rareId}";
+                }
+                catch { }
+
+                var action = TradeExecutionPolicy.ChooseListOpenAction(
+                    exActive, exInteract, clActive, clInteract);
+
+                DebugLogger.Log(LogCategory.Handler, "CardTrader",
+                    $"OpenRarityList ({name}, rare={item?.rareId}, gId={item?.gId}): "
+                    + $"currIdx={SafeCurrIdx()}, openListItem=({openListInfo}), "
+                    + $"exchangeBtn=(act={exActive},int={exInteract}), "
+                    + $"confirmListBtn=(act={clActive},int={clInteract},text='{clText}') -> {action}");
+
+                switch (action)
+                {
+                    case TraderListOpenAction.OpenViaExchange:
+                        _vc.OnClickExchange();
+                        break;
+                    case TraderListOpenAction.OpenViaConfirmList:
+                        _vc.OnClickOpenList();
+                        break;
+                    default:
+                        _vc.OnClickCard(item?.itemId ?? 0, item?.rareId ?? 0);
+                        break;
+                }
+
+                _postTradeVcCheckDelay = 1.0f;
+            }
+            catch (Exception ex)
+            {
+                DebugLogger.Log(LogCategory.Handler, "CardTrader", $"OpenRarityList error: {ex.Message}");
+                ScreenReader.Say(Loc.Get("ticket_activate_error"));
+            }
         }
 
         private int SafeCurrIdx()
@@ -924,7 +1066,17 @@ namespace DuelLinksAccess
 
         private string FormatItem(CardTraderInfoBase item, bool verbose)
         {
-            var parts = new List<string> { GetItemName(item) };
+            bool isCardOffer = TradeExecutionPolicy.IsCardOffer((int)item.itemType, item.itemId);
+            string header = null;
+            if (isCardOffer)
+            {
+                header = verbose
+                    ? CardFormatter.FormatVerbose(item.itemId)
+                    : CardFormatter.FormatCompact(item.itemId);
+                if (string.IsNullOrWhiteSpace(header) || header == Loc.Get("duel_unknown_card"))
+                    header = null;
+            }
+            var parts = new List<string> { header ?? GetItemName(item) };
 
             // Rush Duel cards appear in the trader's normal card lists but a
             // sighted player recognizes them by their distinct card frame; a
@@ -933,6 +1085,20 @@ namespace DuelLinksAccess
             // Buggy Dog). Speak the cue the frame conveys, right after the name.
             if (IsRushCardItem(item))
                 parts.Add(Loc.Get("card_rush_tag"));
+
+            // For regular card offers, announce owned copy count when the player
+            // already owns copies, matching TicketExchangeHandler / CardCatalog.
+            if (item.itemType == CardTraderInfoBase.Type.Card && item.itemId > 0)
+            {
+                int owned = 0;
+                try { owned = item.ItemPoss(); } catch { }
+                if (owned <= 0)
+                {
+                    try { owned = CardTraderInfoBase.CardPoss(item.itemId, 0); } catch { }
+                }
+                if (owned > 0)
+                    parts.Add(Loc.Get("catalog_own_count", owned));
+            }
 
             // Affordability — drives the user's first decision when browsing.
             // ChangeCard items are the exception: you trade a card you own for
@@ -968,6 +1134,20 @@ namespace DuelLinksAccess
                     parts.Add(Loc.Get("trader_opens_picker"));
                 }
             }
+            else if (item.itemType == CardTraderInfoBase.Type.RespectOrb)
+            {
+                // RespectOrb tiles carry no itemParam cost of their own; each
+                // card inside the Respect Orb screen costs 30 orbs. Report the
+                // player's current orb balance rather than a misleading bare
+                // "can trade".
+                int owned = -1;
+                if (item.itemId > 0)
+                {
+                    try { owned = ItemUtil.GetNum(item.itemId); } catch { }
+                }
+                if (owned >= 0)
+                    parts.Add(Loc.Get("catalog_own_count", owned));
+            }
             else
             {
                 bool goldShort = false, itemShort = false, cardShort = false;
@@ -999,9 +1179,6 @@ namespace DuelLinksAccess
                 var ip = item.itemParam;
                 if (ip != null && ip.Length > 0)
                 {
-                    int itemPoss = 0;
-                    try { itemPoss = item.ItemPoss(); } catch { }
-
                     for (int i = 0; i < ip.Length; i++)
                     {
                         var entry = ip[i];
@@ -1015,9 +1192,15 @@ namespace DuelLinksAccess
                         if (string.IsNullOrWhiteSpace(itemName)) itemName = $"item {itemId}";
 
                         if (verbose)
+                        {
+                            int itemPoss = 0;
+                            try { itemPoss = ItemUtil.GetNum(itemId); } catch { }
                             parts.Add(Loc.Get("trader_cost_item_poss", itemName, itemUse, itemPoss));
+                        }
                         else
+                        {
                             parts.Add(Loc.Get("trader_cost_item", itemName, itemUse));
+                        }
                     }
                 }
             }
@@ -1113,7 +1296,12 @@ namespace DuelLinksAccess
                     return TypeFallbackName(type);
 
                 case CardTraderInfoBase.Type.List:
-                    return Loc.Get("trader_rarity_list", RarityLabel(item.rareId));
+                {
+                    string listKey = TradeExecutionPolicy.GetListLocKey(item.rareId);
+                    return listKey != null
+                        ? Loc.Get(listKey)
+                        : Loc.Get("trader_rarity_list", $"Rarity {item.rareId}");
+                }
 
                 case CardTraderInfoBase.Type.Chroniclizer:
                     return Loc.Get("trader_chroniclizer");
@@ -1143,14 +1331,6 @@ namespace DuelLinksAccess
             CardTraderInfoBase.Type.BoxChip     => Loc.Get("trader_box_chip"),
             CardTraderInfoBase.Type.RespectOrb  => Loc.Get("trader_respect_orb"),
             _                                   => Loc.Get("duel_unknown_card"),
-        };
-
-        private static string RarityLabel(long rareId) => rareId switch
-        {
-            1 => "Rare",
-            2 => "Super Rare",
-            3 => "Ultra Rare",
-            _ => $"Rarity {rareId}",
         };
 
         private static string GetCardName(int mrk)
