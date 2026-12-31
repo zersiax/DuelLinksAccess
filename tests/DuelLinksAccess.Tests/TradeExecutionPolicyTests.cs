@@ -95,4 +95,17 @@ public sealed class TradeExecutionPolicyTests
     {
         Assert.Equal(expected, TradeExecutionPolicy.OpensExchangeScreen(itemType));
     }
+
+    [Theory]
+    [InlineData(TradeExecutionPolicy.ItemTypeCard, 4007, true)]
+    [InlineData(TradeExecutionPolicy.ItemTypeChangeCard, 5546, true)]
+    [InlineData(TradeExecutionPolicy.ItemTypeCard, 0, false)]
+    [InlineData(TradeExecutionPolicy.ItemTypeChangeCard, -1, false)]
+    [InlineData(TradeExecutionPolicy.ItemTypeList, 0, false)]
+    [InlineData(TradeExecutionPolicy.ItemTypeBoxChip, 207, false)]
+    [InlineData(TradeExecutionPolicy.ItemTypeRespectOrb, 212, false)]
+    public void IsCardOffer_OnlyMatchesPositiveMrkCardOffers(int itemType, int itemId, bool expected)
+    {
+        Assert.Equal(expected, TradeExecutionPolicy.IsCardOffer(itemType, itemId));
+    }
 }

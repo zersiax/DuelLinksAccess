@@ -1066,7 +1066,17 @@ namespace DuelLinksAccess
 
         private string FormatItem(CardTraderInfoBase item, bool verbose)
         {
-            var parts = new List<string> { GetItemName(item) };
+            bool isCardOffer = TradeExecutionPolicy.IsCardOffer((int)item.itemType, item.itemId);
+            string header = null;
+            if (isCardOffer)
+            {
+                header = verbose
+                    ? CardFormatter.FormatVerbose(item.itemId)
+                    : CardFormatter.FormatCompact(item.itemId);
+                if (string.IsNullOrWhiteSpace(header) || header == Loc.Get("duel_unknown_card"))
+                    header = null;
+            }
+            var parts = new List<string> { header ?? GetItemName(item) };
 
             // Rush Duel cards appear in the trader's normal card lists but a
             // sighted player recognizes them by their distinct card frame; a
@@ -1075,6 +1085,20 @@ namespace DuelLinksAccess
             // Buggy Dog). Speak the cue the frame conveys, right after the name.
             if (IsRushCardItem(item))
                 parts.Add(Loc.Get("card_rush_tag"));
+
+            // For regular card offers, announce owned copy count when the player
+            // already owns copies, matching TicketExchangeHandler / CardCatalog.
+            if (item.itemType == CardTraderInfoBase.Type.Card && item.itemId > 0)
+            {
+                int owned = 0;
+                try { owned = item.ItemPoss(); } catch { }
+                if (owned <= 0)
+                {
+                    try { owned = CardTraderInfoBase.CardPoss(item.itemId, 0); } catch { }
+                }
+                if (owned > 0)
+                    parts.Add(Loc.Get("catalog_own_count", owned));
+            }
 
             // Affordability — drives the user's first decision when browsing.
             // ChangeCard items are the exception: you trade a card you own for

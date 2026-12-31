@@ -15,7 +15,9 @@ namespace DuelLinksAccess
     public static class TradeExecutionPolicy
     {
         // Mirrors Il2CppYgomGame.Single.CardTraderInfoBase.Type values.
+        public const int ItemTypeCard = 0;
         public const int ItemTypeList = 4;
+        public const int ItemTypeChangeCard = 8;
         public const int ItemTypeBoxChip = 9;
         public const int ItemTypeRespectOrb = 13;
 
@@ -110,6 +112,17 @@ namespace DuelLinksAccess
             return itemType == ItemTypeList
                 || itemType == ItemTypeBoxChip
                 || itemType == ItemTypeRespectOrb;
+        }
+
+        /// <summary>
+        /// True when a Card Trader carousel entry represents a card (Card or
+        /// ChangeCard with a positive card mrk), so browsing announces compact
+        /// card stats and C/I reads the full card description via CardFormatter.
+        /// </summary>
+        public static bool IsCardOffer(int itemType, int itemId)
+        {
+            return itemId > 0
+                && (itemType == ItemTypeCard || itemType == ItemTypeChangeCard);
         }
     }
 }
