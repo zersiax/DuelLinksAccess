@@ -15,7 +15,7 @@ In Yu-Gi-Oh! Duel Links, manually activated character skills are triggered from 
   - `V` or `Tab` re-reads the skill details; `Left` and `Right` inspect related cards (`mrks`) when present.
 - When the skill is not currently available, `K` announces its name and that it is not available right now (or `No skill equipped`).
 - `Shift+K` reads the opponent's skill only after the opponent has actually activated and revealed it during the duel. Hidden opponent skills are never read from `EngineInitializer`.
-- Optional Harmony postfixes on `DuelClient.InvokeSetAvailableSkill` and `DuelClient.InvokeActivateSkill`, together with `ViewType.RunCommand` (`p1 = player`, `p2 = 0`, `p3 = skillId`), keep local availability and opponent reveal state synchronized and log actual activations to the duel event feed and event log (`J`).
+- Optional Harmony postfixes on `DuelClient.InvokeSetAvailableSkill` and `DuelClient.InvokeActivateSkill`, together with `ViewType.RunCommand` (`p1 = player`, `p2 = Cutin (0) | Cutin2 (10) | ShiningDraw (14) | Cutin3 (22)`, `skillId = p3 & 0xFFFF`, since the upper 16 bits of `p3` pack player seat and cutin/voice flags), keep local availability and opponent reveal state synchronized and log actual activations to the duel event feed and event log (`J`).
 - Multi-effect skills (such as *Deck Master: "Dark Magician Girl"*) open the same `SelectEffectDialog` used by multi-effect cards. `DuelHandler.HandleSelectEffectDialog()` detects `YgomTabButton` / `YgomButton` tabs under `tabParent`, allows switching with `Up`/`Down` or `Left`/`Right`, announces unavailable (already-used) effects instead of calling `OnClickOk()`, and respects mandatory choices (`cancelIdx < 0`).
 
 ## Scope

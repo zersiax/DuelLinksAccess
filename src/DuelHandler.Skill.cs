@@ -57,6 +57,7 @@ namespace DuelLinksAccess
         /// </summary>
         public static void OnSkillActivated(int player, int skillId)
         {
+            skillId = NormalizeSkillId(skillId);
             if (skillId <= 0) return;
 
             float now = Time.unscaledTime;
@@ -80,26 +81,37 @@ namespace DuelLinksAccess
 
         /// <summary>
         /// Called from DuelEventAnnouncer on ViewType.RunCommand. In live
-        /// duels, skill activation emits RunCommand(player=0|1, subType=0,
-        /// skillId) even when InvokeActivateSkill does not fire.
+        /// duels, skill activations emit RunCommand(p1=player,
+        /// p2=Cutin|Cutin2|ShiningDraw|Cutin3, p3=packedFlags|skillId) even
+        /// when InvokeActivateSkill does not fire.
         /// </summary>
-        public static void OnRunCommandSkill(int player, int subType, int skillId)
+        public static void OnRunCommandSkill(int player, int subType, int param3)
         {
-            if ((player != 0 && player != 1) || subType != 0 || skillId <= 0)
+            if (!DuelSkillPolicy.TryDecodeRunCommandSkill(
+                player, subType, param3, out int decodedPlayer, out int rawSkillId))
+            {
                 return;
+            }
 
+            int skillId = NormalizeSkillId(rawSkillId);
             try
             {
                 string raw = Il2CppYgomGame.Utility.SkillUtil.GetName(skillId);
                 if (string.IsNullOrWhiteSpace(raw))
+                {
+                    DebugLogger.Log(LogCategory.Game, "DuelSkill",
+                        $"RunCommand skill name empty: player={decodedPlayer} "
+                        + $"type={subType} rawParam3=0x{param3:X} "
+                        + $"rawSkillId={rawSkillId} normalizedSkillId={skillId}");
                     return;
+                }
             }
             catch
             {
                 return;
             }
 
-            OnSkillActivated(player, skillId);
+            OnSkillActivated(decodedPlayer, skillId);
         }
 
         /// <summary>
@@ -156,6 +168,14 @@ namespace DuelLinksAccess
 
         private void ReadOpponentSkill()
         {
+            if (DiagnosticPolicy.ShouldCollect(Main.DebugMode))
+            {
+                DebugLogger.Log(LogCategory.Game, "DuelSkill",
+                    $"Shift+K pressed: revealed={_skillState.OpponentSkillRevealed} "
+                    + $"oppSkillId={_skillState.OpponentSkillId} "
+                    + $"me={DuelState.MyPlayerNum()}");
+            }
+
             if (!_skillState.CanReadOpponentSkill)
             {
                 ScreenReader.Say(Loc.Get("duel_skill_opponent_hidden"));
@@ -654,6 +674,18 @@ namespace DuelLinksAccess
             catch { }
 
             return 0;
+        }
+
+        private static int NormalizeSkillId(int skillId)
+        {
+            if (skillId <= 0) return 0;
+            try
+            {
+                int replaced = Il2CppYgomGame.Duel.Util.GetRelaceSkillID(skillId);
+                if (replaced > 0) return replaced;
+            }
+            catch { }
+            return skillId;
         }
 
         private static string ResolveSkillName(int skillId)

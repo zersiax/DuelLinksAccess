@@ -20,6 +20,49 @@ namespace DuelLinksAccess
     /// </summary>
     public static class DuelSkillPolicy
     {
+        // Engine.RunCommandType values that initiate a skill activation cutin
+        // (matching RunEffectWorkerLog.LogRunCommand and RunEffectWorker2D.RunCommand).
+        public const int RunCommandCutin = 0;
+        public const int RunCommandCutin2 = 10;
+        public const int RunCommandShiningDraw = 14;
+        public const int RunCommandCutin3 = 22;
+
+        /// <summary>
+        /// Decodes a ViewType.RunCommand event into a skill activation.
+        /// Skill cutin commands pack the skill ID in the lower 16 bits of
+        /// param3 (param3 &amp; 0xFFFF), while bits 16..31 carry player seat and
+        /// cutin/voice flags (for example, player 1 arrives as 0x10000 | skillId).
+        /// </summary>
+        public static bool TryDecodeRunCommandSkill(
+            int param1,
+            int param2,
+            int param3,
+            out int player,
+            out int skillId)
+        {
+            player = -1;
+            skillId = 0;
+
+            if (param1 != 0 && param1 != 1)
+                return false;
+
+            if (param2 != RunCommandCutin
+                && param2 != RunCommandCutin2
+                && param2 != RunCommandShiningDraw
+                && param2 != RunCommandCutin3)
+            {
+                return false;
+            }
+
+            int decodedSkillId = param3 & 0xFFFF;
+            if (decodedSkillId <= 0)
+                return false;
+
+            player = param1;
+            skillId = decodedSkillId;
+            return true;
+        }
+
         /// <summary>
         /// Whether any reliable signal indicates the local player's skill can
         /// currently be activated.

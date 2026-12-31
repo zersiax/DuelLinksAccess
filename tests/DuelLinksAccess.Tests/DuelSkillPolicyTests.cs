@@ -193,6 +193,51 @@ public sealed class DuelSkillPolicyTests
     }
 
     [Theory]
+    [InlineData(0, DuelSkillPolicy.RunCommandCutin, 1922, 0, 1922)]
+    [InlineData(1, DuelSkillPolicy.RunCommandCutin, 0x00010785, 1, 1925)]
+    [InlineData(1, DuelSkillPolicy.RunCommandCutin, unchecked((int)0x81210785), 1, 1925)]
+    [InlineData(0, DuelSkillPolicy.RunCommandCutin2, 0x000003E8, 0, 1000)]
+    [InlineData(1, DuelSkillPolicy.RunCommandShiningDraw, 0x00010255, 1, 597)]
+    [InlineData(1, DuelSkillPolicy.RunCommandCutin3, 0x0001041E, 1, 1054)]
+    public void TryDecodeRunCommandSkill_ExtractsLower16BitSkillIdForCutinCommands(
+        int p1,
+        int p2,
+        int p3,
+        int expectedPlayer,
+        int expectedSkillId)
+    {
+        bool ok = DuelSkillPolicy.TryDecodeRunCommandSkill(
+            p1, p2, p3, out int player, out int skillId);
+
+        Assert.True(ok);
+        Assert.Equal(expectedPlayer, player);
+        Assert.Equal(expectedSkillId, skillId);
+    }
+
+    [Theory]
+    [InlineData(1, 2, 1925)]        // RunCommandType.End
+    [InlineData(0, 2, 1922)]        // RunCommandType.End
+    [InlineData(0, 1, 1922)]        // RunCommandType.InputCard
+    [InlineData(0, 4, 1922)]        // RunCommandType.UseItem
+    [InlineData(2359296, 23, 1792)] // RunCommandType.SelectPos
+    [InlineData(2, 0, 1925)]        // Invalid player seat
+    [InlineData(-1, 0, 1925)]       // Negative player seat
+    [InlineData(1, 0, 0)]           // Zero skill ID
+    [InlineData(1, 0, 0x00010000)]  // Flags set but lower 16 bits are zero
+    public void TryDecodeRunCommandSkill_RejectsNonSkillOrInvalidRunCommands(
+        int p1,
+        int p2,
+        int p3)
+    {
+        bool ok = DuelSkillPolicy.TryDecodeRunCommandSkill(
+            p1, p2, p3, out int player, out int skillId);
+
+        Assert.False(ok);
+        Assert.Equal(-1, player);
+        Assert.Equal(0, skillId);
+    }
+
+    [Theory]
     [InlineData(true, true, false, true)]
     [InlineData(true, false, false, false)]
     [InlineData(false, false, false, true)]

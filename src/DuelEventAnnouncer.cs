@@ -276,7 +276,8 @@ namespace DuelLinksAccess
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.RunCommand:
                     // Suppressed — fires multiple times per turn and is noisy.
-                    // Skill activations emit RunCommand(p1=player, p2=0, p3=skillId).
+                    // Skill activations emit RunCommand with p1=player,
+                    // p2=Cutin|Cutin2|ShiningDraw|Cutin3, and p3=(flags<<16)|skillId.
                     DebugLogger.Log(LogCategory.Game, "DuelEvent",
                         $"RunCommand: p2=0x{param2:X}, p3=0x{param3:X}");
                     DuelHandler.OnRunCommandSkill(param1, param2, param3);
