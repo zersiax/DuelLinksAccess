@@ -164,15 +164,14 @@ public sealed class DuelZoneActionPolicyTests
     }
 
     [Theory]
-    // Hollow PvP requires MainPhase or BattlePhase input
+    // Both hollow PvP and offline/tutorial duels require MainPhase or BattlePhase input
     [InlineData(true, false, false, false)]
     [InlineData(true, true, false, true)]
     [InlineData(true, false, true, true)]
-    // Offline allows advancing regardless of input type
-    [InlineData(false, false, false, true)]
+    [InlineData(false, false, false, false)]
     [InlineData(false, true, false, true)]
     [InlineData(false, false, true, true)]
-    public void CanAdvancePhaseDirect_GuardsTransitionInputInHollowPvp(
+    public void CanAdvancePhaseDirect_RequiresMainOrBattlePhaseInput(
         bool isEngineHollow,
         bool isMainPhaseInput,
         bool isBattlePhaseInput,

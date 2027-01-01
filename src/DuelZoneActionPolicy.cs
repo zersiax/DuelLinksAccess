@@ -94,16 +94,17 @@ namespace DuelLinksAccess
         }
 
         /// <summary>
-        /// Prevents hollow PvP phase-advance calls from firing during phase
-        /// transitions or animations before the server opens MainPhase or
-        /// BattlePhase input, avoiding premature "Moving to ..." speech.
+        /// Prevents phase-advance calls from firing during phase transitions
+        /// or animations before the engine opens MainPhase or BattlePhase
+        /// input in both PvP and offline/tutorial duels, avoiding premature
+        /// "Moving to ..." speech.
         /// </summary>
         public static bool CanAdvancePhaseDirect(
             bool isEngineHollow,
             bool isMainPhaseInput,
             bool isBattlePhaseInput)
         {
-            if (!isEngineHollow) return true;
+            _ = isEngineHollow;
             return isMainPhaseInput || isBattlePhaseInput;
         }
 

@@ -5118,7 +5118,7 @@ namespace DuelLinksAccess
                     DuelState.IsEngineHollow, isMainPhaseInput, isBattlePhaseInput))
                 {
                     DebugLogger.Log(LogCategory.Game, "FieldNav",
-                        $"AdvancePhaseDirect skipped: hollow engine not waiting for phase input (curInputType={curInput})");
+                        $"AdvancePhaseDirect skipped: duel engine not waiting for phase input (curInputType={curInput})");
                     ScreenReader.Say(Loc.Get("duel_cant_advance_phase"));
                     return;
                 }
