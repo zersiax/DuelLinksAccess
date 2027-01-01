@@ -96,6 +96,9 @@ namespace DuelLinksAccess
         private static int _waitInputVersion;
         private static Il2CppYgomGame.Duel.Engine.MenuActType _lastWaitInputType
             = Il2CppYgomGame.Duel.Engine.MenuActType.Null;
+        // Deduplicates debug "PvP stack" log spam during pile navigation.
+        private static readonly System.Collections.Generic.Dictionary<(int Player, int Locate), int>
+            _lastLoggedPvpStackCount = new();
 
         #endregion
 
@@ -209,6 +212,20 @@ namespace DuelLinksAccess
         }
 
         public static int OppPlayerNum() => 1 - MyPlayerNum();
+
+        /// <summary>
+        /// Attempts to confirm the local player's seat (0 or 1). In hollow PvP
+        /// duels this waits for the visual layer (nearHandCard or nearSide
+        /// CardRoot) rather than trusting DLL_DuelGetMyPlayerNum, which returns 0
+        /// even when the server assigns seat 1.
+        /// </summary>
+        public static bool TryConfirmLocalSeat()
+        {
+            if (_localSeat == 0 || _localSeat == 1) return true;
+            MyPlayerNum();
+            if (_localSeat == 0 || _localSeat == 1) return true;
+            return !IsEngineHollow;
+        }
 
         /// <summary>True iff the given engine/event player number is the local player.</summary>
         public static bool IsMine(int eventPlayer) => eventPlayer == MyPlayerNum();
@@ -801,20 +818,35 @@ namespace DuelLinksAccess
                     if (bits != null)
                     {
                         const byte comBitType = (byte)Il2CppYgomGame.Duel.Engine.Bits.Type.ComBit;
+                        uint extraPileMask = 0;
                         for (int i = 0; i < bits.Length; i++)
                         {
                             var b = bits[i];
-                            if (b != null
-                                && b.Player == player
-                                && b.Position == locate
-                                && b.Index == slot
-                                && b.Types == comBitType
-                                && b.Bit != 0)
+                            if (b == null
+                                || b.Player != player
+                                || b.Position != locate
+                                || b.Types != comBitType
+                                || b.Bit == 0)
+                            {
+                                continue;
+                            }
+
+                            if (b.Index == slot)
                             {
                                 DebugLogger.Log(LogCategory.Game, "DuelState",
                                     $"PvP ComBit: p={player} loc={locate} slot={slot} mask=0x{b.Bit:X}");
                                 return b.Bit;
                             }
+
+                            if (locate == LocateExtra && slot > 0 && b.Index == 0)
+                                extraPileMask = b.Bit;
+                        }
+
+                        if (extraPileMask != 0)
+                        {
+                            DebugLogger.Log(LogCategory.Game, "DuelState",
+                                $"PvP ComBit: p={player} loc={locate} slot={slot} (pile slot 0) mask=0x{extraPileMask:X}");
+                            return extraPileMask;
                         }
                     }
                 }
@@ -889,6 +921,7 @@ namespace DuelLinksAccess
                     _fieldActionVersion = 0;
                     _waitInputVersion = 0;
                     _lastWaitInputType = Il2CppYgomGame.Duel.Engine.MenuActType.Null;
+                    _lastLoggedPvpStackCount.Clear();
                     // Don't reset _lp — LifeSet fires BEFORE DuelStart with
                     // the starting values, and we want to keep them.
                     break;
@@ -1011,6 +1044,7 @@ namespace DuelLinksAccess
             _fieldActionVersion = 0;
             _waitInputVersion = 0;
             _lastWaitInputType = Il2CppYgomGame.Duel.Engine.MenuActType.Null;
+            _lastLoggedPvpStackCount.Clear();
             _lp[0] = -1;
             _lp[1] = -1;
         }
@@ -1569,11 +1603,17 @@ namespace DuelLinksAccess
 
                 if (Main.DebugMode && count > 0)
                 {
-                    int uidBaseLen = data.uidBases?.Length ?? 0;
-                    int bitsLen = data.duelInfo?.Bits?.Length ?? 0;
-                    DebugLogger.Log(LogCategory.Game, "DuelState",
-                        $"PvP stack p={player} l={locate}: posTblCount={count} " +
-                        $"uidBases={uidBaseLen} bits={bitsLen}");
+                    var key = (player, locate);
+                    if (!_lastLoggedPvpStackCount.TryGetValue(key, out int prev)
+                        || prev != count)
+                    {
+                        _lastLoggedPvpStackCount[key] = count;
+                        int uidBaseLen = data.uidBases?.Length ?? 0;
+                        int bitsLen = data.duelInfo?.Bits?.Length ?? 0;
+                        DebugLogger.Log(LogCategory.Game, "DuelState",
+                            $"PvP stack p={player} l={locate}: posTblCount={count} " +
+                            $"uidBases={uidBaseLen} bits={bitsLen}");
+                    }
                 }
                 return true;
             }

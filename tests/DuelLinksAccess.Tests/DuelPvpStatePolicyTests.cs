@@ -142,4 +142,28 @@ public sealed class DuelPvpStatePolicyTests
     {
         Assert.Equal(expected, DuelPvpStatePolicy.ShouldAnnounceDiscardRemain(remainText));
     }
+
+    [Theory]
+    // Opponent within suppress window -> suppress duplicate draw announcement
+    [InlineData(true, 10.0f, 12.5f, 6.0f, true)]
+    [InlineData(true, 10.0f, 16.0f, 6.0f, true)]
+    // Opponent outside suppress window -> announce normally
+    [InlineData(true, 10.0f, 16.1f, 6.0f, false)]
+    // Fallback never announced (-100f) -> announce normally
+    [InlineData(true, -100.0f, 12.0f, 6.0f, false)]
+    // Local player even within window -> never suppress (so card name is spoken)
+    [InlineData(false, 10.0f, 12.5f, 6.0f, false)]
+    public void ShouldSuppressOpponentDrawAfterCutin_SuppressesLateOpponentDuplicateOnly(
+        bool isOpponent,
+        float lastCutinFallbackAnnouncedAt,
+        float now,
+        float suppressWindowSeconds,
+        bool expected)
+    {
+        Assert.Equal(expected, DuelPvpStatePolicy.ShouldSuppressOpponentDrawAfterCutin(
+            isOpponent,
+            lastCutinFallbackAnnouncedAt,
+            now,
+            suppressWindowSeconds));
+    }
 }

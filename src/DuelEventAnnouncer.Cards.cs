@@ -16,15 +16,22 @@ namespace DuelLinksAccess
 
         // Card names may not be loaded yet when the draw event arrives
         private const float DrawNameTimeout = 1.0f;
+        private const float DrawCutinFallbackTimeout = 4.5f;
+        private const float DrawCutinSuppressWindow = 6.0f;
+        private const float OpeningSeatDetectTimeout = 1.5f;
         private const float OpponentDrawWindow = 0.30f;
         private const float AttackTargetTimeout = 0.5f;
         private const float AttackRepeatWindow = 2f;
         private const float ActivationRepeatWindow = 1f;
         private const float ActivationNameTimeout = 0.15f;
 
+        private readonly record struct PreDuelDraw(int Player, int UniqueId);
         private readonly record struct PendingDraw(int UniqueId, float Deadline);
         private readonly record struct PendingActivation(int Player, int UniqueId, float Deadline);
 
+        private static readonly List<PreDuelDraw> _preDuelStartDraws = new();
+        private static bool _openingDrawsPending;
+        private static float _openingDrawsDeadline = -1f;
         private static readonly List<PendingDraw> _pendingDraws = new();
         private static readonly List<PendingActivation> _pendingActivations = new();
         private static int _opponentDraws;
@@ -32,6 +39,7 @@ namespace DuelLinksAccess
         // CutinDraw is the draw animation; the CardMove that follows carries
         // the card. This only speaks when that CardMove never comes.
         private static readonly float[] _drawCutinDeadline = { -1f, -1f };
+        private static readonly float[] _drawCutinAnnouncedAt = { -100f, -100f };
 
         private static SpecialSummonKind _nextSummonKind = SpecialSummonKind.Generic;
         private static readonly RecentCardEvents _recentActivations = new();
@@ -50,8 +58,37 @@ namespace DuelLinksAccess
 
         #region Per-frame work
 
+        private static void BeginOpeningDrawFlush(float now)
+        {
+            if (_preDuelStartDraws.Count == 0) return;
+            _openingDrawsPending = true;
+            _openingDrawsDeadline = now + OpeningSeatDetectTimeout;
+        }
+
         private static void UpdateCardEvents(float now)
         {
+            if (_openingDrawsPending
+                && (DuelState.TryConfirmLocalSeat() || now >= _openingDrawsDeadline))
+            {
+                _openingDrawsPending = false;
+                _openingDrawsDeadline = -1f;
+                for (int i = 0; i < _preDuelStartDraws.Count; i++)
+                {
+                    var entry = _preDuelStartDraws[i];
+                    if (DuelState.IsMine(entry.Player))
+                    {
+                        _pendingDraws.Add(new PendingDraw(
+                            entry.UniqueId, now + DrawNameTimeout));
+                    }
+                    else
+                    {
+                        _opponentDraws++;
+                        _opponentDrawDeadline = now + OpponentDrawWindow;
+                    }
+                }
+                _preDuelStartDraws.Clear();
+            }
+
             for (int i = 0; i < _pendingDraws.Count; i++)
             {
                 var draw = _pendingDraws[i];
@@ -78,6 +115,7 @@ namespace DuelLinksAccess
                 if (_drawCutinDeadline[player] < 0f || now < _drawCutinDeadline[player])
                     continue;
                 _drawCutinDeadline[player] = -1f;
+                _drawCutinAnnouncedAt[player] = now;
                 Announce(Loc.Get(DuelState.IsMine(player)
                     ? "duel_drew_card" : "duel_opponent_drew"));
             }
@@ -102,12 +140,22 @@ namespace DuelLinksAccess
             }
         }
 
-        private static void ResetCardEvents()
+        private static void ResetCardEvents(bool preservePreDuelDraws = false)
         {
+            if (!preservePreDuelDraws)
+            {
+                _preDuelStartDraws.Clear();
+                _openingDrawsPending = false;
+                _openingDrawsDeadline = -1f;
+            }
             _pendingDraws.Clear();
             _pendingActivations.Clear();
             _opponentDraws = 0;
             _drawCutinDeadline[0] = _drawCutinDeadline[1] = -1f;
+            _drawCutinAnnouncedAt[0] = _drawCutinAnnouncedAt[1] = -100f;
+            _recentPositionTurns.Clear();
+            _recentFlipSummons.Clear();
+            _pendingPositionChanges.Clear();
             _nextSummonKind = SpecialSummonKind.Generic;
             _recentActivations.Clear();
             _recentCardEvents.Clear();
@@ -134,8 +182,26 @@ namespace DuelLinksAccess
             {
                 case CardMoveKind.Draw:
                     _drawCutinDeadline[to.Player] = -1f;
-                    if (DuelState.IsMine(to.Player))
+                    if (!DuelState.InDuel)
                     {
+                        _preDuelStartDraws.Add(new PreDuelDraw(to.Player, uid));
+                        break;
+                    }
+
+                    bool isMine = DuelState.IsMine(to.Player);
+                    if (DuelPvpStatePolicy.ShouldSuppressOpponentDrawAfterCutin(
+                        !isMine,
+                        _drawCutinAnnouncedAt[to.Player],
+                        now,
+                        DrawCutinSuppressWindow))
+                    {
+                        _drawCutinAnnouncedAt[to.Player] = -100f;
+                        break;
+                    }
+
+                    if (isMine)
+                    {
+                        _drawCutinAnnouncedAt[to.Player] = -100f;
                         _pendingDraws.Add(new PendingDraw(uid, now + DrawNameTimeout));
                     }
                     else
@@ -339,19 +405,69 @@ namespace DuelLinksAccess
                 Subject(player, ResolveName(uid, player, locate))));
         }
 
-        private static void HandleFlipTurn(int packed, int faceUp)
+        private static void HandleFlipTurn(int packed, int param2, int param3)
         {
             var position = DuelPosition.Decode(packed);
             // A spell or trap turning over is followed by "activated"
             if (!position.IsMonsterZone) return;
 
-            // Bit 14 of packed (p1) encodes the post-flip face state; p2 is 0
-            // on Flip Summon events.
-            bool isNowFaceUp = position.IsFaceUp;
-            string name = DuelState.GetFieldCard(
-                position.Player, position.Locate, 0)?.Name;
-            Announce(Loc.Get(isNowFaceUp ? "duel_flipped" : "duel_flipped_down",
-                Subject(position.Player, name)));
+            var card = DuelState.GetFieldCard(position.Player, position.Locate, 0);
+            int uid = card?.UniqueId ?? 0;
+            if (uid > 0)
+            {
+                if (position.IsDefense) DuelPositionTracker.SetDefense(uid);
+                else DuelPositionTracker.SetAttack(uid);
+            }
+
+            float now = UnityEngine.Time.unscaledTime;
+            var key = (position.Player, position.Locate);
+
+            for (int i = _pendingPositionChanges.Count - 1; i >= 0; i--)
+            {
+                var pending = _pendingPositionChanges[i];
+                if (pending.Player != position.Player || pending.Locate != position.Locate)
+                    continue;
+                _pendingPositionChanges.RemoveAt(i);
+                _recentPositionTurns[key] = now;
+                AnnouncePositionChange(
+                    position.Player,
+                    position.Locate,
+                    uid > 0 ? uid : pending.UniqueId,
+                    position.IsDefense);
+                return;
+            }
+
+            bool wasRecentlyTurnedByCutin =
+                _recentPositionTurns.TryGetValue(key, out float turnAt)
+                && (now - turnAt) <= FlipTurnDedupWindow;
+            bool wasRecentlyFlipSummoned =
+                _recentFlipSummons.TryGetValue(key, out float flipSummonAt)
+                && (now - flipSummonAt) <= FlipTurnDedupWindow;
+
+            switch (DuelEventDecoder.ClassifyMonsterFlipTurn(
+                position,
+                param2,
+                param3,
+                wasRecentlyTurnedByCutin,
+                wasRecentlyFlipSummoned))
+            {
+                case MonsterFlipTurnAnnouncement.TurnedFaceDown:
+                    Announce(Loc.Get("duel_flipped_down",
+                        Subject(position.Player, card?.Name)));
+                    break;
+                case MonsterFlipTurnAnnouncement.FlippedFaceUp:
+                    Announce(Loc.Get("duel_flipped",
+                        Subject(position.Player, card?.Name)));
+                    break;
+                case MonsterFlipTurnAnnouncement.SwitchedToAttack:
+                    AnnouncePositionChange(
+                        position.Player, position.Locate, uid, isDef: false);
+                    break;
+                case MonsterFlipTurnAnnouncement.SwitchedToDefense:
+                    AnnouncePositionChange(
+                        position.Player, position.Locate, uid, isDef: true);
+                    break;
+            }
         }
 
         private static void HandleTargeted(int player, int zone)

@@ -145,4 +145,42 @@ public sealed class DuelZoneActionPolicyTests
             waitInputMatchesBefore,
             inputChangedToNonIdle));
     }
+
+    [Theory]
+    [InlineData(0, true, 0)]
+    [InlineData(2, true, 0)]
+    [InlineData(7, true, 0)]
+    [InlineData(0, false, 0)]
+    [InlineData(2, false, 2)]
+    [InlineData(7, false, 7)]
+    public void ResolveExtraDeckCommandSlot_NormalizesToZeroInHollowPvp(
+        int slotIndex,
+        bool isEngineHollow,
+        int expected)
+    {
+        Assert.Equal(expected, DuelZoneActionPolicy.ResolveExtraDeckCommandSlot(
+            slotIndex,
+            isEngineHollow));
+    }
+
+    [Theory]
+    // Hollow PvP requires MainPhase or BattlePhase input
+    [InlineData(true, false, false, false)]
+    [InlineData(true, true, false, true)]
+    [InlineData(true, false, true, true)]
+    // Offline allows advancing regardless of input type
+    [InlineData(false, false, false, true)]
+    [InlineData(false, true, false, true)]
+    [InlineData(false, false, true, true)]
+    public void CanAdvancePhaseDirect_GuardsTransitionInputInHollowPvp(
+        bool isEngineHollow,
+        bool isMainPhaseInput,
+        bool isBattlePhaseInput,
+        bool expected)
+    {
+        Assert.Equal(expected, DuelZoneActionPolicy.CanAdvancePhaseDirect(
+            isEngineHollow,
+            isMainPhaseInput,
+            isBattlePhaseInput));
+    }
 }

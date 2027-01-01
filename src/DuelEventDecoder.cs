@@ -69,6 +69,16 @@ namespace DuelLinksAccess
         Set,
     }
 
+    /// <summary>How a monster CardFlipTurn event should be announced.</summary>
+    public enum MonsterFlipTurnAnnouncement
+    {
+        None,
+        FlippedFaceUp,
+        TurnedFaceDown,
+        SwitchedToAttack,
+        SwitchedToDefense,
+    }
+
     /// <summary>How a monster was special summoned (engine SpSummonType).</summary>
     public enum SpecialSummonKind
     {
@@ -203,6 +213,32 @@ namespace DuelLinksAccess
 
         /// <summary>Number rolled in a RunDice event (p3).</summary>
         public static int DiceResult(int param3) => param3 & 0xFFFF;
+
+        /// <summary>
+        /// Classifies a CardFlipTurn event on a monster zone, distinguishing
+        /// face-up/face-down flips from battle position turns (ATK &lt;-&gt; DEF)
+        /// and suppressing duplicates already announced by CutinTurn or
+        /// CutinReverse.
+        /// </summary>
+        public static MonsterFlipTurnAnnouncement ClassifyMonsterFlipTurn(
+            DuelPosition postState,
+            int param2,
+            int param3,
+            bool wasRecentlyTurnedByCutin,
+            bool wasRecentlyFlipSummoned)
+        {
+            if (!postState.IsMonsterZone) return MonsterFlipTurnAnnouncement.None;
+            if (!postState.IsFaceUp) return MonsterFlipTurnAnnouncement.TurnedFaceDown;
+            if (wasRecentlyFlipSummoned) return MonsterFlipTurnAnnouncement.None;
+            if (wasRecentlyTurnedByCutin) return MonsterFlipTurnAnnouncement.None;
+            if (param2 == 0 && param3 == 2)
+            {
+                return postState.IsDefense
+                    ? MonsterFlipTurnAnnouncement.SwitchedToDefense
+                    : MonsterFlipTurnAnnouncement.SwitchedToAttack;
+            }
+            return MonsterFlipTurnAnnouncement.FlippedFaceUp;
+        }
 
         /// <summary>Attack target of a BattleAttack event (p3).</summary>
         public const int AttackTargetPending = -1;

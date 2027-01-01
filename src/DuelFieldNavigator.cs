@@ -1535,11 +1535,15 @@ namespace DuelLinksAccess
                         var worker = client.worker2d;
                         if (worker != null)
                         {
+                            int dispatchSlot = locate == LocateExtra
+                                ? DuelZoneActionPolicy.ResolveExtraDeckCommandSlot(
+                                    slotIndex, DuelState.IsEngineHollow)
+                                : slotIndex;
                             DebugLogger.Log(LogCategory.Game, "FieldNav",
-                                $"Direct command (auto): OnDoCardCommand({cmdType}) for ({player}, {locate}, {slotIndex})");
+                                $"Direct command (auto): OnDoCardCommand({cmdType}) for ({player}, {locate}, {dispatchSlot})");
                             if (cmdType == Il2CppYgomGame.Duel.Engine.CommandType.SummonSp)
                                 DuelEventAnnouncer.ArmLocalSeatCapture();
-                            worker.OnDoCardCommand(player, locate, slotIndex, cmdType);
+                            worker.OnDoCardCommand(player, locate, dispatchSlot, cmdType);
                         }
                     }
                     else
@@ -1690,11 +1694,15 @@ namespace DuelLinksAccess
                 var worker = client.worker2d;
                 if (worker != null)
                 {
+                    int dispatchSlot = locate == LocateExtra
+                        ? DuelZoneActionPolicy.ResolveExtraDeckCommandSlot(
+                            slotIndex, DuelState.IsEngineHollow)
+                        : slotIndex;
                     DebugLogger.Log(LogCategory.Game, "FieldNav",
-                        $"Direct command: OnDoCardCommand({cmdType}) for ({player}, {locate}, {slotIndex})");
+                        $"Direct command: OnDoCardCommand({cmdType}) for ({player}, {locate}, {dispatchSlot})");
                     if (cmdType == Il2CppYgomGame.Duel.Engine.CommandType.SummonSp)
                         DuelEventAnnouncer.ArmLocalSeatCapture();
-                    worker.OnDoCardCommand(player, locate, slotIndex, cmdType);
+                    worker.OnDoCardCommand(player, locate, dispatchSlot, cmdType);
                 }
             }
             else
@@ -1707,9 +1715,13 @@ namespace DuelLinksAccess
 
                 if (inputType == Il2CppYgomGame.Duel.Engine.MenuActType.CheckChain)
                 {
+                    int dispatchSlot = locate == LocateExtra
+                        ? DuelZoneActionPolicy.ResolveExtraDeckCommandSlot(
+                            slotIndex, DuelState.IsEngineHollow)
+                        : slotIndex;
                     DebugLogger.Log(LogCategory.Game, "FieldNav",
-                        $"CheckChain: using OnDoCardCommand({cmdType}) for ({player}, {locate}, {slotIndex})");
-                    worker.OnDoCardCommand(player, locate, slotIndex, cmdType);
+                        $"CheckChain: using OnDoCardCommand({cmdType}) for ({player}, {locate}, {dispatchSlot})");
+                    worker.OnDoCardCommand(player, locate, dispatchSlot, cmdType);
                 }
                 else
                 {
@@ -4048,13 +4060,15 @@ namespace DuelLinksAccess
                     yield break;
                 }
 
+                int dispatchSlot = DuelZoneActionPolicy.ResolveExtraDeckCommandSlot(
+                    slotIndex, DuelState.IsEngineHollow);
                 yield return WaitForInputOpen(client);
                 yield return TryVerifiedDirectFieldCommand(
                     client,
                     tappedZone,
                     player,
                     locate,
-                    slotIndex,
+                    dispatchSlot,
                     Il2CppYgomGame.Duel.Engine.CommandType.SummonSp,
                     acceptedLocKey: "duel_cmd_special_summon",
                     alwaysAnnounceOnAccept: true,
@@ -5094,6 +5108,20 @@ namespace DuelLinksAccess
                         $"AdvancePhaseDirect state: curInputType={inputType} hand=[{handState}]");
                 }
                 catch { }
+
+                var curInput = DuelState.InputType;
+                bool isMainPhaseInput = curInput
+                    == Il2CppYgomGame.Duel.Engine.MenuActType.MainPhase;
+                bool isBattlePhaseInput = curInput
+                    == Il2CppYgomGame.Duel.Engine.MenuActType.BattlePhase;
+                if (!DuelZoneActionPolicy.CanAdvancePhaseDirect(
+                    DuelState.IsEngineHollow, isMainPhaseInput, isBattlePhaseInput))
+                {
+                    DebugLogger.Log(LogCategory.Game, "FieldNav",
+                        $"AdvancePhaseDirect skipped: hollow engine not waiting for phase input (curInputType={curInput})");
+                    ScreenReader.Say(Loc.Get("duel_cant_advance_phase"));
+                    return;
+                }
 
                 // First try: write a phase-move request to the engine's
                 // command queue. In single-player this works whenever the

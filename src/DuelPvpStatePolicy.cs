@@ -172,5 +172,22 @@ namespace DuelLinksAccess
 
             return true;
         }
+
+        /// <summary>
+        /// Suppresses a delayed opponent CardMove(Draw) announcement when the
+        /// CutinDraw fallback already announced that draw within the window.
+        /// Local player draws are never suppressed so the card name can still
+        /// be spoken once it resolves.
+        /// </summary>
+        public static bool ShouldSuppressOpponentDrawAfterCutin(
+            bool isOpponent,
+            float lastCutinFallbackAnnouncedAt,
+            float now,
+            float suppressWindowSeconds)
+        {
+            return isOpponent
+                && lastCutinFallbackAnnouncedAt >= 0f
+                && (now - lastCutinFallbackAnnouncedAt) <= suppressWindowSeconds;
+        }
     }
 }

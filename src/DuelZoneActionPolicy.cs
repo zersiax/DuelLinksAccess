@@ -81,6 +81,33 @@ namespace DuelLinksAccess
         }
 
         /// <summary>
+        /// Resolves the slot index used when dispatching Extra Deck commands.
+        /// In hollow PvP duels, the server exposes the stack's SummonSp
+        /// ComBit and command handler only at slot 0 (opening the summon
+        /// picker); passing slot &gt; 0 dispatches the wrong Extra Deck card.
+        /// </summary>
+        public static int ResolveExtraDeckCommandSlot(
+            int slotIndex,
+            bool isEngineHollow)
+        {
+            return isEngineHollow ? 0 : slotIndex;
+        }
+
+        /// <summary>
+        /// Prevents hollow PvP phase-advance calls from firing during phase
+        /// transitions or animations before the server opens MainPhase or
+        /// BattlePhase input, avoiding premature "Moving to ..." speech.
+        /// </summary>
+        public static bool CanAdvancePhaseDirect(
+            bool isEngineHollow,
+            bool isMainPhaseInput,
+            bool isBattlePhaseInput)
+        {
+            if (!isEngineHollow) return true;
+            return isMainPhaseInput || isBattlePhaseInput;
+        }
+
+        /// <summary>
         /// Evaluates the server/engine response after dispatching a direct
         /// OnDoCardCommand (such as Extra Deck SummonSp or hollow-engine
         /// field Action) when cmdMask is unavailable.
