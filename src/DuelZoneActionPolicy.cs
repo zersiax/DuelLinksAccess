@@ -60,6 +60,18 @@ namespace DuelLinksAccess
         }
 
         /// <summary>
+        /// When cmdMask is unavailable in a hollow-engine PvP duel, allow a
+        /// verified direct Action command on the player's own Graveyard or
+        /// Banished pile so graveyard/banished effects can be activated.
+        /// </summary>
+        public static bool ShouldTryHollowDirectPileAction(
+            bool isOwnPileZone,
+            bool isEngineHollow)
+        {
+            return isOwnPileZone && isEngineHollow;
+        }
+
+        /// <summary>
         /// True when the locate belongs to one of the two shared Extra Monster
         /// Zone slots (left = 5, right = 6).
         /// </summary>

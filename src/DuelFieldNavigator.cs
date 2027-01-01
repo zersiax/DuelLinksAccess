@@ -1361,7 +1361,19 @@ namespace DuelLinksAccess
 
             try
             {
-                uint cmdMask = SafeGetCommandMask(player, locate, slotIndex);
+                // For Hand in hollow-engine PvP, keep the proven TapHandCard
+                // popup flow so ExecuteSelectedCommand fires OnCommand directly
+                // on the live popup buttons; verbose V reads SafeGetCommandMask.
+                uint cmdMask = (_currentZone == Zone.Hand && DuelState.IsEngineHollow)
+                    ? 0u
+                    : SafeGetCommandMask(player, locate, slotIndex);
+
+                if (cmdMask != 0)
+                {
+                    BuildCommandList(cmdMask);
+                    if (_commands.Count == 0)
+                        cmdMask = 0;
+                }
 
                 if (isLocalMonster
                     && DiagnosticPolicy.ShouldCollect(Main.DebugMode))
@@ -1465,7 +1477,10 @@ namespace DuelLinksAccess
                     // handles the case where cmdMask is 0 but the popup still
                     // has actions (DEF monsters with Activate).
                     if (isLocalMonster || _currentZone == Zone.MySpell
-                        || _currentZone == Zone.MyExtra)
+                        || _currentZone == Zone.MyFieldSpell
+                        || _currentZone == Zone.MyExtra
+                        || _currentZone == Zone.MyGrave
+                        || _currentZone == Zone.MyBanished)
                     {
                         DebugLogger.Log(LogCategory.Game, "FieldNav",
                             $"Field cmdMask=0 — opening popup via TapFieldCard at ({player}, {locate}, {slotIndex})");
@@ -1484,8 +1499,7 @@ namespace DuelLinksAccess
                 DebugLogger.Log(LogCategory.Game, "FieldNav",
                     $"OpenActions: player={player} locate=0x{locate:X} slot={slotIndex} cmdMask=0x{cmdMask:X}");
 
-                // Build the list of available commands
-                BuildCommandList(cmdMask);
+                // _commands was already built from cmdMask above.
 
                 var client = Il2CppYgomGame.Duel.DuelClient.instance;
                 if (client == null)
@@ -2552,86 +2566,7 @@ namespace DuelLinksAccess
                 var emoList = Il2CppYgomGame.Duel.EmotionalList.Instance;
                 if (emoList == null) return;
 
-                int itemIdx = ResolveItemIndex(emoList, index);
-                var items = emoList.itemList;
-                if (items == null || itemIdx < 0 || itemIdx >= items.Count) return;
-
-                var item = items[itemIdx];
-                if (item == null)
-                {
-                    ScreenReader.Say(Loc.Get("duel_card_select_item",
-                        index + 1, _emotionalList.Count, Loc.Get("duel_unknown_card")), interrupt: !queued);
-                    return;
-                }
-
-                int mixedId = item.mixedId;
-                int uid = 0;
-                int cid = 0;
-                try { uid = item.uniqueId; } catch { }
-                try { cid = item.cid; } catch { }
-
-                // Resolve card DB ID. Field cards (tribute material) store the
-                // runtime uniqueId in mixedId; hand/grave cards often store the
-                // card DB ID directly. Try uniqueId lookup first, then fall back
-                // to treating mixedId as a card DB ID.
-                int cardDbId = 0;
-                if (uid > 0)
-                {
-                    try
-                    {
-                        uint resolved = Il2CppYgomGame.Duel.Engine.DLL_DuelGetCardIDByUniqueID2(uid);
-                        if (resolved > 0 && resolved < 100000)
-                            cardDbId = (int)resolved;
-                    }
-                    catch { }
-                }
-                // For field tribute/material selection, mixedId is the
-                // CardRoot's uniqueId. Don't go through
-                // DLL_DuelGetCardIDByUniqueID2 — that API is hollow in PvP
-                // (returns 0 even for live uids) and historically poisons
-                // unrelated low integers ("Pierce!" leak). Instead walk
-                // cardRoots directly: any matching CardRoot has the cardId on
-                // its CardPlane.CardModel even if root.cardId is 0 (face-down
-                // rendering), and MakeSnapshot already handles that fallback
-                // behind the privacy gate.
-                if (cardDbId == 0 && mixedId > 0)
-                {
-                    var byUid = FindCardRootByUniqueId(mixedId);
-                    if (byUid != null)
-                    {
-                        int recovered = ExtractCardId(byUid);
-                        if (recovered > 0 && recovered < 100000) cardDbId = recovered;
-                    }
-                }
-                if (cardDbId == 0 && cid > 0 && cid < 100000)
-                    cardDbId = cid;
-                // Last resort: mixedId as a direct card DB ID. Real cardDbIds
-                // are typically in the thousands; values < 1000 are almost
-                // certainly slot indices or uids the previous walk already
-                // rejected, so don't fall through to them.
-                if (cardDbId == 0 && mixedId >= 1000 && mixedId < 100000)
-                    cardDbId = mixedId;
-
-                // Privacy gate: a selection list (e.g. a targeting effect like
-                // Raigeki Break) can include the opponent's FACE-DOWN Set cards.
-                // The engine still resolves their real cardId, but a sighted
-                // player only sees a card back — reading the name out is
-                // cheating (2026-07-21 log leaked opponent Set "Polymerization"
-                // / "Hallowed Life Barrier"). Hide opponent face-downs.
-                bool hidden = cardDbId > 0 && IsHiddenOpponentCard(uid, mixedId);
-
-                MelonLoader.MelonLogger.Msg(
-                    $"[FieldNav] EmoCard[visual={index}, itemIdx={itemIdx}]: " +
-                    $"mixedId={mixedId} uniqueId={uid} cid={cid} resolved={cardDbId} hidden={hidden}");
-
-                string info;
-                if (hidden)
-                    info = Loc.Get("duel_face_down_card");
-                else if (cardDbId > 0)
-                    info = verbose ? CardFormatter.FormatVerbose(cardDbId) : CardFormatter.FormatCompact(cardDbId);
-                else
-                    info = Loc.Get("duel_unknown_card");
-
+                string info = DescribeEmotionalListCard(emoList, index, verbose, out _);
                 ScreenReader.Say(Loc.Get("duel_card_select_item",
                     index + 1, _emotionalList.Count, info), interrupt: !queued);
             }
@@ -2642,6 +2577,149 @@ namespace DuelLinksAccess
                 ScreenReader.Say(Loc.Get("duel_card_select_item",
                     index + 1, _emotionalList.Count, Loc.Get("duel_unknown_card")), interrupt: !queued);
             }
+        }
+
+        /// <summary>
+        /// Resolves display text and short label for an EmotionalList item.
+        /// Enforces opponent face-down privacy and reports face-down mode and
+        /// zone/card type in both online PvP (cardDbId == 0) and offline
+        /// Solo/AI (cardDbId &gt; 0) duels.
+        /// </summary>
+        private static string DescribeEmotionalListCard(
+            Il2CppYgomGame.Duel.EmotionalList emoList,
+            int visualIndex,
+            bool verbose,
+            out string shortLabel)
+        {
+            shortLabel = Loc.Get("duel_unknown_card");
+            if (emoList == null) return shortLabel;
+
+            int itemIdx = ResolveItemIndex(emoList, visualIndex);
+            var items = emoList.itemList;
+            if (items == null || itemIdx < 0 || itemIdx >= items.Count)
+                return shortLabel;
+
+            var item = items[itemIdx];
+            if (item == null) return shortLabel;
+
+            int mixedId = item.mixedId;
+            int uid = 0;
+            int cid = 0;
+            try { uid = item.uniqueId; } catch { }
+            try { cid = item.cid; } catch { }
+
+            int statusPlayer = -1;
+            int statusLocate = -1;
+            bool statusFace = false;
+            try
+            {
+                var status = item.status;
+                statusPlayer = status.Player;
+                statusLocate = status.Position;
+                statusFace = status.Face;
+            }
+            catch { }
+
+            var root = uid > 0 ? FindCardRootByUniqueId(uid) : null;
+            if (root == null && mixedId > 0) root = FindCardRootByUniqueId(mixedId);
+
+            int owner = -1;
+            int locate = -1;
+            if (root != null)
+            {
+                try
+                {
+                    var place = root.toLocator?.cardPlace;
+                    if (place != null)
+                    {
+                        owner = place.team;
+                        locate = place.position;
+                    }
+                }
+                catch { }
+            }
+            if (owner < 0 && statusLocate > 0) owner = statusPlayer;
+            if (locate < 0 && statusLocate > 0) locate = statusLocate;
+
+            bool? listCardFace = null;
+            try
+            {
+                var cards = emoList.cardList;
+                if (cards != null && visualIndex >= 0 && visualIndex < cards.Count && cards[visualIndex] != null)
+                    listCardFace = cards[visualIndex].Face;
+            }
+            catch { }
+
+            bool isFaceUp;
+            if (root != null && owner >= 0 && locate >= 1 && locate <= 12)
+                isFaceUp = DuelState.IsCardRootFaceUp(root, owner, locate);
+            else if (statusLocate > 0)
+                isFaceUp = statusFace;
+            else if (listCardFace.HasValue)
+                isFaceUp = listCardFace.Value;
+            else
+                isFaceUp = true;
+
+            int cardDbId = 0;
+            if (uid > 0)
+            {
+                try
+                {
+                    uint resolved = Il2CppYgomGame.Duel.Engine.DLL_DuelGetCardIDByUniqueID2(uid);
+                    if (resolved > 0 && resolved < 100000)
+                        cardDbId = (int)resolved;
+                }
+                catch { }
+            }
+            if (cardDbId == 0 && root != null)
+            {
+                int recovered = ExtractCardId(root);
+                if (recovered > 0 && recovered < 100000) cardDbId = recovered;
+            }
+            if (cardDbId == 0 && cid > 0 && cid < 100000)
+                cardDbId = cid;
+            if (cardDbId == 0 && mixedId >= 1000 && mixedId < 100000)
+                cardDbId = mixedId;
+
+            bool isOpponent = owner >= 0 && owner != PlayerMe;
+            var hiddenKind = DuelPvpStatePolicy.ClassifyHiddenEmotionalCard(
+                isOpponent,
+                isFaceUp,
+                hasCardDbId: cardDbId > 0,
+                listCardFace,
+                locate);
+
+            MelonLoader.MelonLogger.Msg(
+                $"[FieldNav] EmoCard[visual={visualIndex}, itemIdx={itemIdx}]: " +
+                $"mixedId={mixedId} uniqueId={uid} cid={cid} resolved={cardDbId} " +
+                $"owner={owner} locate={locate} faceUp={isFaceUp} listFace={listCardFace} " +
+                $"hiddenKind={hiddenKind}");
+
+            if (hiddenKind != HiddenEmotionalCardKind.None)
+            {
+                string label = Loc.Get(DuelPvpStatePolicy.GetHiddenEmotionalCardLocKey(hiddenKind));
+                shortLabel = label;
+                return label;
+            }
+
+            if (cardDbId > 0)
+            {
+                string name = CardFormatter.GetName(cardDbId);
+                shortLabel = name;
+                string formatted = verbose
+                    ? CardFormatter.FormatVerbose(cardDbId)
+                    : CardFormatter.FormatCompact(cardDbId);
+
+                if (owner == PlayerMe && locate >= 1 && locate <= 12 && !isFaceUp)
+                {
+                    return Loc.Get(DuelPosition.IsMonsterLocate(locate)
+                        ? "duel_emo_my_face_down_monster"
+                        : "duel_emo_my_face_down_card", formatted);
+                }
+                return formatted;
+            }
+
+            return shortLabel;
         }
 
         /// <summary>
@@ -3058,45 +3136,8 @@ namespace DuelLinksAccess
                 var emoList = Il2CppYgomGame.Duel.EmotionalList.Instance;
                 if (emoList == null) return Loc.Get("duel_unknown_card");
 
-                int itemIdx = ResolveItemIndex(emoList, index);
-                var items = emoList.itemList;
-                if (items == null || itemIdx < 0 || itemIdx >= items.Count)
-                    return Loc.Get("duel_unknown_card");
-
-                var item = items[itemIdx];
-                if (item == null) return Loc.Get("duel_unknown_card");
-
-                int mixedId = item.mixedId;
-                int uid = 0, cid = 0;
-                try { uid = item.uniqueId; } catch { }
-                try { cid = item.cid; } catch { }
-
-                int cardDbId = 0;
-                if (uid > 0)
-                {
-                    try
-                    {
-                        uint r = Il2CppYgomGame.Duel.Engine.DLL_DuelGetCardIDByUniqueID2(uid);
-                        if (r > 0 && r < 100000) cardDbId = (int)r;
-                    }
-                    catch { }
-                }
-                if (cardDbId == 0 && mixedId > 0)
-                {
-                    var byUid = FindCardRootByUniqueId(mixedId);
-                    if (byUid != null)
-                    {
-                        int recovered = ExtractCardId(byUid);
-                        if (recovered > 0 && recovered < 100000) cardDbId = recovered;
-                    }
-                }
-                if (cardDbId == 0 && cid > 0 && cid < 100000) cardDbId = cid;
-                if (cardDbId == 0 && mixedId >= 1000 && mixedId < 100000) cardDbId = mixedId;
-
-                if (cardDbId > 0)
-                    return IsHiddenOpponentCard(uid, mixedId)
-                        ? Loc.Get("duel_face_down_card")
-                        : CardFormatter.GetName(cardDbId);
+                DescribeEmotionalListCard(emoList, index, verbose: false, out string shortLabel);
+                return shortLabel;
             }
             catch { }
             return Loc.Get("duel_unknown_card");
@@ -4023,6 +4064,41 @@ namespace DuelLinksAccess
                 yield break;
             }
 
+            // Own Graveyard / Banished piles in hollow-engine PvP: send a
+            // verified direct Action command so graveyard/banished effects
+            // can be activated without relying on a field popup.
+            if (locate == LocateGrave || locate == LocateBanished)
+            {
+                if (DuelZoneActionPolicy.ShouldTryHollowDirectPileAction(
+                    isOwnPileZone: tappedZone == Zone.MyGrave || tappedZone == Zone.MyBanished,
+                    isEngineHollow: DuelState.IsEngineHollow))
+                {
+                    if (DuelState.GetFieldCard(player, locate, slotIndex) == null)
+                    {
+                        ScreenReader.Say(Loc.Get("duel_no_actions"));
+                        yield break;
+                    }
+
+                    yield return WaitForInputOpen(client);
+                    yield return TryVerifiedDirectFieldCommand(
+                        client,
+                        tappedZone,
+                        player,
+                        locate,
+                        slotIndex,
+                        Il2CppYgomGame.Duel.Engine.CommandType.Action,
+                        acceptedLocKey: "duel_cmd_activate",
+                        alwaysAnnounceOnAccept: false,
+                        isFaceUp: true,
+                        isAttack: false,
+                        inputBefore: DuelState.InputType);
+                    yield break;
+                }
+
+                ScreenReader.Say(Loc.Get("duel_no_actions"));
+                yield break;
+            }
+
             // Same transient-state guard as the hand path: tapping a field
             // card while input is closed (chain resolving, opponent quick
             // effect, phase change) silently no-ops.
@@ -4054,7 +4130,7 @@ namespace DuelLinksAccess
             // game actually accepts it instead of blindly announcing "Activate"
             // when a set trap or monster cannot legally activate right now.
             if (DuelZoneActionPolicy.ShouldTryHollowDirectAction(
-                isOwnSpellZone: tappedZone == Zone.MySpell,
+                isOwnSpellZone: tappedZone == Zone.MySpell || tappedZone == Zone.MyFieldSpell,
                 isLocalMonster,
                 isEngineHollow: DuelState.IsEngineHollow,
                 isMainPhaseInput,
@@ -5548,13 +5624,8 @@ namespace DuelLinksAccess
                     $"TutorialWork.GetCommandMask error: {ex.Message}");
             }
 
-            // Normal duels: query engine directly
-            try
-            {
-                return Il2CppYgomGame.Duel.Engine.DLL_DuelComGetCommandMask(
-                    player, locate, slotIndex);
-            }
-            catch { return 0; }
+            // Normal duels + PvP ComBit fallback via DuelState
+            return DuelState.GetCommandMask(player, locate, slotIndex);
         }
 
         #endregion

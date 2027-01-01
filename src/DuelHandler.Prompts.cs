@@ -51,6 +51,14 @@ namespace DuelLinksAccess
                 && (_openPromptText.Contains(wanted) || wanted.Contains(_openPromptText));
         }
 
+        /// <summary>
+        /// True when any UI duel prompt is open or was read recently.
+        /// Used to suppress generic fallback "Duel prompt" announcements.
+        /// </summary>
+        public static bool HasRecentPrompt() =>
+            _openPromptText.Length > 0
+            && Time.unscaledTime - _openPromptSeenAt <= PromptMemorySeconds;
+
         private static string NormalizePrompt(string text) =>
             Regex.Replace(text ?? "", @"\s+", " ").Trim();
 
@@ -317,7 +325,10 @@ namespace DuelLinksAccess
         private static string ReadDiscardCounter(Il2CppYgomGame.Duel.DiscardDialog dlg)
         {
             if (dlg == null || !dlg.gameObject.activeInHierarchy) return null;
-            return $"{StripText(dlg.dialogText)} {StripText(dlg.remain)}".Trim();
+            string remain = StripText(dlg.remain);
+            if (!DuelPvpStatePolicy.ShouldAnnounceDiscardRemain(remain))
+                return null;
+            return $"{StripText(dlg.dialogText)} {remain}".Trim();
         }
 
         #endregion

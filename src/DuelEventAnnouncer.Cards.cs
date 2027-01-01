@@ -20,10 +20,13 @@ namespace DuelLinksAccess
         private const float AttackTargetTimeout = 0.5f;
         private const float AttackRepeatWindow = 2f;
         private const float ActivationRepeatWindow = 1f;
+        private const float ActivationNameTimeout = 0.15f;
 
         private readonly record struct PendingDraw(int UniqueId, float Deadline);
+        private readonly record struct PendingActivation(int Player, int UniqueId, float Deadline);
 
         private static readonly List<PendingDraw> _pendingDraws = new();
+        private static readonly List<PendingActivation> _pendingActivations = new();
         private static int _opponentDraws;
         private static float _opponentDrawDeadline;
         // CutinDraw is the draw animation; the CardMove that follows carries
@@ -79,6 +82,19 @@ namespace DuelLinksAccess
                     ? "duel_drew_card" : "duel_opponent_drew"));
             }
 
+            for (int i = 0; i < _pendingActivations.Count; i++)
+            {
+                var act = _pendingActivations[i];
+                string name = TryGetCardName(act.UniqueId)
+                    ?? DuelState.TryGetKnownCardName(act.UniqueId);
+                if (name == null && now < act.Deadline) continue;
+
+                _pendingActivations.RemoveAt(i--);
+                Announce(Loc.Get(DuelState.IsMine(act.Player)
+                    ? "duel_activated" : "duel_activated_opponent",
+                    name ?? Loc.Get("duel_a_card")));
+            }
+
             if (_attackDeadline >= 0f && now >= _attackDeadline)
             {
                 _attackDeadline = -1f;
@@ -89,6 +105,7 @@ namespace DuelLinksAccess
         private static void ResetCardEvents()
         {
             _pendingDraws.Clear();
+            _pendingActivations.Clear();
             _opponentDraws = 0;
             _drawCutinDeadline[0] = _drawCutinDeadline[1] = -1f;
             _nextSummonKind = SpecialSummonKind.Generic;
@@ -173,8 +190,15 @@ namespace DuelLinksAccess
         private static void AnnounceMove(
             string key, int uid, DuelPosition from, DuelPosition to)
         {
-            string name = DuelEventDecoder.IsMoveIdentityPublic(
-                from, to, MyPlayerNum()) ? TryGetCardName(uid) : null;
+            string name = null;
+            if (DuelEventDecoder.IsMoveIdentityPublic(from, to, MyPlayerNum()))
+            {
+                name = TryGetCardName(uid)
+                    ?? DuelState.TryGetKnownCardName(uid)
+                    ?? (to.Locate == DuelPosition.Hand
+                        ? DuelState.GetHandCardName(to.Player, uid)
+                        : null);
+            }
             Announce(Loc.Get(key, Subject(from.Player, name)));
         }
 
@@ -232,9 +256,62 @@ namespace DuelLinksAccess
             _recentActivations.Note(uid, now);
             NoteCardEvent(uid);
 
-            string name = TryGetCardName(uid) ?? Loc.Get("duel_a_card");
+            string name = TryGetCardName(uid)
+                ?? DuelState.TryGetKnownCardName(uid);
+
+            // Some lingering effects (e.g. End Phase triggers) pass the
+            // cardDbId (mrk) directly in p2 instead of a runtime uniqueId.
+            if (name == null && uid >= 1000 && uid < 100000)
+            {
+                try { name = Il2CppYgomGame.Card.Content.Instance?.GetName(uid); }
+                catch { }
+                if (string.IsNullOrEmpty(name)) name = null;
+            }
+
+            // Opponent hand activations sometimes fire CutinActivate one frame
+            // before CardHappen supplies the real cardDbId. Wait briefly.
+            if (name == null && uid > 0 && uid < 1000)
+            {
+                _pendingActivations.Add(new PendingActivation(
+                    player, uid, now + ActivationNameTimeout));
+                return;
+            }
+
             Announce(Loc.Get(DuelState.IsMine(player)
-                ? "duel_activated" : "duel_activated_opponent", name));
+                ? "duel_activated" : "duel_activated_opponent",
+                name ?? Loc.Get("duel_a_card")));
+        }
+
+        private static void HandleCardHappen(int packed, int cardId, int param3)
+        {
+            int uid = param3 & 0xFFFF;
+            if (cardId > 0 && cardId < 100000)
+                DuelState.RememberCardId(uid, cardId);
+
+            if (_pendingActivations.Count == 0) return;
+
+            string cardName = null;
+            if (cardId > 0 && cardId < 100000)
+            {
+                try { cardName = Il2CppYgomGame.Card.Content.Instance?.GetName(cardId); }
+                catch { }
+                if (string.IsNullOrEmpty(cardName)) cardName = null;
+            }
+            if (cardName == null) return;
+
+            int happenPlayer = DuelPosition.Decode(packed).Player;
+            for (int i = 0; i < _pendingActivations.Count; i++)
+            {
+                var act = _pendingActivations[i];
+                bool match = (uid > 0 && act.UniqueId == uid)
+                    || (uid == 0 && act.Player == happenPlayer);
+                if (!match) continue;
+
+                _pendingActivations.RemoveAt(i);
+                Announce(Loc.Get(DuelState.IsMine(act.Player)
+                    ? "duel_activated" : "duel_activated_opponent", cardName));
+                return;
+            }
         }
 
         private static void HandleCardSet(int player, int locate)
@@ -268,15 +345,21 @@ namespace DuelLinksAccess
             // A spell or trap turning over is followed by "activated"
             if (!position.IsMonsterZone) return;
 
+            // Bit 14 of packed (p1) encodes the post-flip face state; p2 is 0
+            // on Flip Summon events.
+            bool isNowFaceUp = position.IsFaceUp;
             string name = DuelState.GetFieldCard(
                 position.Player, position.Locate, 0)?.Name;
-            Announce(Loc.Get(faceUp != 0 ? "duel_flipped" : "duel_flipped_down",
+            Announce(Loc.Get(isNowFaceUp ? "duel_flipped" : "duel_flipped_down",
                 Subject(position.Player, name)));
         }
 
         private static void HandleTargeted(int player, int zone)
         {
             int locate = zone & 0xFF;
+            // Hand CardLockon is a reveal/search spotlight, not targeting.
+            if (locate == DuelPosition.Hand) return;
+
             int slot = (zone >> 8) & 0xFF;
             var card = DuelState.GetFieldCard(player, locate, slot);
             bool isPublic = DuelState.IsMine(player) || card?.IsFaceUp == true;

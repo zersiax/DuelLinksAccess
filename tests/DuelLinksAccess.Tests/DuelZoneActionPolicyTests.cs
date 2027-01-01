@@ -88,6 +88,21 @@ public sealed class DuelZoneActionPolicyTests
     }
 
     [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, false)]
+    public void ShouldTryHollowDirectPileAction_RequiresOwnPileAndHollowEngine(
+        bool isOwnPileZone,
+        bool isEngineHollow,
+        bool expected)
+    {
+        Assert.Equal(expected, DuelZoneActionPolicy.ShouldTryHollowDirectPileAction(
+            isOwnPileZone,
+            isEngineHollow));
+    }
+
+    [Theory]
     [InlineData(5, true)]
     [InlineData(6, true)]
     [InlineData(1, false)]

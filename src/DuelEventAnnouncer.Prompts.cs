@@ -152,6 +152,8 @@ namespace DuelLinksAccess
                 _pendingPrompts.RemoveAt(i--);
 
                 if (DuelHandler.IsPromptRead(prompt.Text)) continue;
+                if (prompt.Text == Loc.Get("duel_dialog")
+                    && DuelHandler.HasRecentPrompt()) continue;
                 if (prompt.OnlyWhileWaiting && !IsWaitingForTiming()) continue;
                 Announce(prompt.Text);
             }
@@ -202,8 +204,12 @@ namespace DuelLinksAccess
 
             if (string.IsNullOrEmpty(text))
             {
-                // p3 = 0 marks prompts the game does not stop for
-                if (param3 == 0) return;
+                if (!DuelPvpStatePolicy.ShouldSpeakFallbackDialogPrompt(
+                    isEmptyText: true,
+                    DuelState.IsEngineHollow,
+                    param3,
+                    DuelHandler.HasRecentPrompt()))
+                    return;
                 text = Loc.Get("duel_dialog");
             }
 

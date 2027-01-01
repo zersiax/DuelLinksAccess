@@ -225,6 +225,10 @@ namespace DuelLinksAccess
                     HandleActivate(param1, param2);
                     break;
 
+                case Il2CppYgomGame.Duel.Engine.ViewType.CardHappen:
+                    HandleCardHappen(param1, param2, param3);
+                    break;
+
                 case Il2CppYgomGame.Duel.Engine.ViewType.CardSet:
                     HandleCardSet(param1, param2);
                     break;
@@ -688,15 +692,16 @@ namespace DuelLinksAccess
                     // Fall back to engine lookup, but only when we've already
                     // confirmed a CardRoot exists for this uid — that filters
                     // out spurious locate-as-uid hits.
-                    if (root == null) return null;
+                    if (root == null) return DuelState.TryGetKnownCardName(possibleUniqueId);
                     try
                     {
                         cardId = (int)Il2CppYgomGame.Duel.Engine
                             .DLL_DuelGetCardIDByUniqueID2(possibleUniqueId);
                     }
-                    catch { return null; }
+                    catch { return DuelState.TryGetKnownCardName(possibleUniqueId); }
                 }
-                if (cardId <= 0 || cardId > 100000) return null;
+                if (cardId <= 0 || cardId > 100000)
+                    return DuelState.TryGetKnownCardName(possibleUniqueId);
 
                 var content = Il2CppYgomGame.Card.Content.Instance;
                 if (content == null) return null;

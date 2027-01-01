@@ -79,6 +79,13 @@ namespace DuelLinksAccess
         // hollow-engine PvP duels where DLL_DuelGetCardFace returns 0 and
         // CardRoot.isStatusVisible falsely reports set Spell/Traps as face-up.
         private static readonly DuelFaceTracker _faceTracker = new();
+        // Stack-zone cache (Graveyard, Banished, Extra Deck) and uid->cardId
+        // map fed by RunEffect events as a secondary source alongside
+        // Engine.pvpWork.currentEngineData.
+        private static readonly DuelPileTracker _pileTracker = new();
+        // Sticky latch for PvP/hollow-engine detection so dropping to 0 cards
+        // in hand never flips IsEngineHollow back to false mid-duel.
+        private static bool _latchedHollow;
         // Incremented whenever a field-affecting RunEffect fires (activation,
         // flip, move, list/dialog prompt) so hollow-engine direct commands can
         // verify whether the server accepted them instead of blindly speaking.
@@ -251,59 +258,118 @@ namespace DuelLinksAccess
 
         private static CardSnapshot? ReadFieldCard(int player, int locate, int slot)
         {
-            var root = FindFieldCardRoot(player, locate, slot);
-            if (root == null)
+            // Handle stack zones (Extra Deck, Graveyard, Banished, Deck) BEFORE
+            // FindFieldCardRoot so a single pooled top CardRoot whose
+            // locator.index == count - 1 cannot duplicate the top card at both
+            // slot 0 and slot N-1 while slots 1..N-2 report Empty.
+            if (IsStackZone(locate))
             {
-                // Stack-zone CardRoots may be sparse or indexed out of order.
-                // Resolve through zone-specific sources before engine fallback.
-                if (IsStackZone(locate))
+                if (locate == LocateExtra)
                 {
-                    if (locate == LocateExtra
-                        && TryGetLiveExtraDeckCard(
-                            player, slot, out CardSnapshot? liveExtra))
+                    if (TryGetLiveExtraDeckCard(
+                        player, slot, out CardSnapshot? liveExtra))
                     {
                         return liveExtra;
                     }
 
-                    // Before a live Extra Deck stack is loaded, registered-deck
-                    // data supplies its initial local-player contents. Privacy
-                    // is enforced inside GetRegisteredDeckCard.
-                    var fromDeck = GetRegisteredDeckCard(player, locate, slot);
-                    if (fromDeck.HasValue) return fromDeck;
-
-                    int uid = 0;
-                    try { uid = Il2CppYgomGame.Duel.Engine
-                        .DLL_DuelGetCardUniqueID(player, locate, slot); }
-                    catch { }
-                    if (uid > 0)
+                    bool isHollow = IsEngineHollow;
+                    if (isHollow
+                        && TryGetPvpStackCard(player, LocateExtra, slot, out CardSnapshot? pvpExtra))
                     {
-                        var byUid = FindCardRootByUid(uid);
-                        if (byUid != null) return MakeSnapshot(byUid, isFaceUp: true);
-                        // Engine knows the card but no CardRoot exists — build
-                        // a snapshot from the Content database. Common for Extra
-                        // Deck cards the game hasn't materialized as 3D objects.
-                        return MakeContentSnapshot(uid);
+                        return pvpExtra;
                     }
 
-                    // PvP fallback when the registered-deck array path didn't
-                    // apply (e.g. graveyard, which isn't a registered deck):
-                    // the pile's own DeckCardPlace keeps every stacked
-                    // CardRoot in innerCards even after goManager.cardRoots
-                    // drops them — the grave renders as ONE pooled pile
-                    // object, so the Nth-root walk below sees only the top
-                    // card (2026-07-17 tester log: 6-card PvP grave read as
-                    // top card + Empties).
-                    var innerRoot = GetStackPlaceInnerCard(player, locate, slot);
-                    if (innerRoot != null) return MakeSnapshot(innerRoot, isFaceUp: true);
+                    int extraUid = 0;
+                    try { extraUid = Il2CppYgomGame.Duel.Engine
+                        .DLL_DuelGetCardUniqueID(player, LocateExtra, slot); }
+                    catch { }
+                    if (extraUid > 0)
+                    {
+                        if (!ExtraDeckSourcePolicy.CanRevealIdentity(player, MyPlayerNum()))
+                            return null;
+                        var byUid = FindCardRootByUid(extraUid);
+                        if (byUid != null) return MakeSnapshot(byUid, isFaceUp: true);
+                        return MakeContentSnapshot(extraUid);
+                    }
 
-                    // Last resort: walk cardRoots gathering all matching
-                    // (team, position), order by locator.index for stable
-                    // slot mapping, return the Nth match.
-                    var nthRoot = FindNthStackCardRoot(player, locate, slot);
-                    if (nthRoot != null) return MakeSnapshot(nthRoot, isFaceUp: true);
+                    if (_pileTracker.TryGetSlot(player, LocateExtra, slot,
+                            out int pileExtraUid, out int pileExtraCid))
+                    {
+                        if (!ExtraDeckSourcePolicy.CanRevealIdentity(player, MyPlayerNum()))
+                            return null;
+                        var byUid = FindCardRootByUid(pileExtraUid);
+                        if (byUid != null) return MakeSnapshot(byUid, isFaceUp: true);
+                        if (pileExtraCid > 0) return BuildContentSnapshot(pileExtraCid, pileExtraUid);
+                    }
+
+                    // Only fall back to the static registered-deck array offline;
+                    // in PvP it stays frozen at the starting deck count.
+                    if (!isHollow)
+                    {
+                        var fromDeck = GetRegisteredDeckCard(player, LocateExtra, slot);
+                        if (fromDeck.HasValue) return fromDeck;
+                    }
+
                     return null;
                 }
 
+                // Deck: keep registered-deck fallback before engine/innerCards.
+                if (locate == LocateDeck)
+                {
+                    var fromDeck = GetRegisteredDeckCard(player, locate, slot);
+                    if (fromDeck.HasValue) return fromDeck;
+                }
+
+                // Graveyard / Banished (and Deck fallback):
+                // 1. Offline engine API is authoritative when populated.
+                int uid = 0;
+                try { uid = Il2CppYgomGame.Duel.Engine
+                    .DLL_DuelGetCardUniqueID(player, locate, slot); }
+                catch { }
+                if (uid > 0)
+                {
+                    var byUid = FindCardRootByUid(uid);
+                    if (byUid != null) return MakeSnapshot(byUid, isFaceUp: true);
+                    return MakeContentSnapshot(uid);
+                }
+
+                // 2. PvP authoritative source: Engine.pvpWork.currentEngineData.
+                if (TryGetPvpStackCard(player, locate, slot, out CardSnapshot? pvpPile))
+                    return pvpPile;
+
+                // 3. Visual DeckCardPlace.innerCards.
+                var innerRoot = GetStackPlaceInnerCard(player, locate, slot);
+                if (innerRoot != null) return MakeSnapshot(innerRoot, isFaceUp: true);
+
+                // 4. Event-tracked pile cache (RunEffect CardMove / CardHappen).
+                if (_pileTracker.TryGetSlot(player, locate, slot, out int pUid, out int pCid))
+                {
+                    var byUid = FindCardRootByUid(pUid);
+                    if (byUid != null) return MakeSnapshot(byUid, isFaceUp: true);
+                    if (pCid > 0) return BuildContentSnapshot(pCid, pUid);
+                    return new CardSnapshot(pUid, 0, null, 0, 0, 0,
+                        IsAttack: false, IsFaceUp: false);
+                }
+
+                // 5. Direct CardRoot match (if any).
+                var stackRoot = FindFieldCardRoot(player, locate, slot);
+                if (stackRoot != null) return MakeSnapshot(stackRoot, isFaceUp: true);
+
+                // 6. Last resort: walk cardRoots ONLY when it won't duplicate a
+                // single pooled top card across a multi-card pile.
+                int localPileNum = 0;
+                try { localPileNum = GetStackPlace(player, locate)?.localCardNum ?? 0; } catch { }
+                if (slot == 0 && localPileNum <= 1)
+                {
+                    var nthRoot = FindNthStackCardRoot(player, locate, slot);
+                    if (nthRoot != null) return MakeSnapshot(nthRoot, isFaceUp: true);
+                }
+                return null;
+            }
+
+            var root = FindFieldCardRoot(player, locate, slot);
+            if (root == null)
+            {
                 // Non-stack field zone (monsters 1-3, EMZ 5-6, spells 8-12).
                 // Each locate is single-occupancy, so slot is always 0 and
                 // ANY CardRoot whose (team, position) matches is the right
@@ -343,11 +409,27 @@ namespace DuelLinksAccess
                 }
             }
 
+            bool isFaceUp = IsCardRootFaceUp(root, player, locate, slot);
+            return MakeSnapshot(root, isFaceUp);
+        }
+
+        /// <summary>
+        /// Resolves whether a field CardRoot is face-up using the exact same
+        /// offline-engine / PvP event-tracker + visual-fallback rules as
+        /// ReadFieldCard.
+        /// </summary>
+        public static bool IsCardRootFaceUp(
+            Il2CppYgomGame.Duel.CardRoot root,
+            int player,
+            int locate,
+            int slot = 0)
+        {
+            if (root == null) return false;
+
             // Face-up determination: engine's DLL_DuelGetCardFace is authoritative
             // in single-player (1=face-up, 0=face-down). In PvP it returns 0
-            // everywhere, so we fall back to the visual layer when the engine
-            // appears hollow.
-            bool isFaceUp = false;
+            // everywhere, so we fall back to the event tracker + visual layer
+            // when the engine appears hollow.
             int engineFace = -1;
             try
             {
@@ -356,42 +438,38 @@ namespace DuelLinksAccess
             catch { }
 
             if (engineFace == 1)
-            {
-                isFaceUp = true;
-            }
-            else if (engineFace == 0 && !IsEngineHollow)
+                return true;
+
+            if (engineFace == 0 && !IsEngineHollow)
             {
                 // Single-player: trust the engine's face=0 answer.
-                isFaceUp = false;
+                return false;
             }
-            else
+
+            // PvP fallback: prefer event-tracked face state (CardMove,
+            // CardSet, CardFlipTurn, CutinActivate) so face-down set
+            // Spell/Traps aren't misread as face-up when CardRoot's
+            // isStatusVisible stays true. Fall back to visual flags
+            // (locates 1-7 monster, 8-12 spell/trap) only when no event
+            // was observed for this card (e.g. resumed duel).
+            try
             {
-                // PvP fallback: prefer event-tracked face state (CardMove,
-                // CardSet, CardFlipTurn, CutinActivate) so face-down set
-                // Spell/Traps aren't misread as face-up when CardRoot's
-                // isStatusVisible stays true. Fall back to visual flags
-                // (locates 1-7 monster, 8-12 spell/trap) only when no event
-                // was observed for this card (e.g. resumed duel).
-                try
-                {
-                    int rootUid = 0;
-                    try { rootUid = root.uniqueId; } catch { }
-                    bool? trackedFace = _faceTracker.TryGetFaceUp(rootUid, player, locate);
-                    bool monsterVis = root.isMonsterVisible;
-                    bool statusVis = root.isStatusVisible;
-                    isFaceUp = DuelFaceTracker.ResolvePvpFaceUp(
-                        trackedFace, locate, monsterVis, statusVis);
+                int rootUid = 0;
+                try { rootUid = root.uniqueId; } catch { }
+                bool? trackedFace = _faceTracker.TryGetFaceUp(rootUid, player, locate);
+                bool monsterVis = root.isMonsterVisible;
+                bool statusVis = root.isStatusVisible;
+                bool isFaceUp = DuelFaceTracker.ResolvePvpFaceUp(
+                    trackedFace, locate, monsterVis, statusVis);
 
-                    DebugLogger.Log(LogCategory.Game, "DuelState",
-                        $"PvP face fallback: locate={locate} slot={slot} uid={rootUid} " +
-                        $"tracked={trackedFace} statusVis={statusVis} monsterVis={monsterVis} " +
-                        $"flipFlag={root.getParamTypeOpponentIdxAct} " +
-                        $"finishFlipTurn={root.finishFlipTurn} -> isFaceUp={isFaceUp}");
-                }
-                catch { isFaceUp = true; }
+                DebugLogger.Log(LogCategory.Game, "DuelState",
+                    $"PvP face fallback: locate={locate} slot={slot} uid={rootUid} " +
+                    $"tracked={trackedFace} statusVis={statusVis} monsterVis={monsterVis} " +
+                    $"flipFlag={root.getParamTypeOpponentIdxAct} " +
+                    $"finishFlipTurn={root.finishFlipTurn} -> isFaceUp={isFaceUp}");
+                return isFaceUp;
             }
-
-            return MakeSnapshot(root, isFaceUp);
+            catch { return true; }
         }
 
         /// <summary>
@@ -479,15 +557,51 @@ namespace DuelLinksAccess
         {
             if (locate == LocateHand) return GetHandSize(player);
 
-            if (locate == LocateExtra
-                && TryGetLiveExtraDeckCount(player, out int liveExtraCount))
+            if (locate == LocateExtra)
             {
-                return liveExtraCount;
+                if (TryGetLiveExtraDeckCount(player, out int liveExtraCount))
+                    return liveExtraCount;
+
+                bool isHollow = IsEngineHollow;
+                if (isHollow)
+                {
+                    if (TryGetPvpStackCount(player, LocateExtra, out int pvpExtraCount))
+                    {
+                        if (pvpExtraCount > 0) return pvpExtraCount;
+                        int extraLocalNum = -1;
+                        try { extraLocalNum = GetStackPlace(player, LocateExtra)?.localCardNum ?? -1; }
+                        catch { }
+                        if (extraLocalNum == 0) return 0;
+                    }
+
+                    try
+                    {
+                        int localNum = GetStackPlace(player, LocateExtra)?.localCardNum ?? 0;
+                        if (localNum > 0) return localNum;
+                    }
+                    catch { }
+                }
+
+                int engineExtra = 0;
+                try { engineExtra = Il2CppYgomGame.Duel.Engine.DLL_DuelGetCardNum(player, LocateExtra); }
+                catch { }
+                if (engineExtra > 0) return engineExtra;
+
+                if (!isHollow)
+                {
+                    int registeredExtra = GetRegisteredDeckCount(player, LocateExtra);
+                    if (registeredExtra > 0) return registeredExtra;
+                }
+
+                int trackedExtra = _pileTracker.GetCount(player, LocateExtra);
+                if (trackedExtra > 0) return trackedExtra;
+
+                return 0;
             }
 
             // Registered data is the initialization fallback for the local
-            // Extra Deck and Main Deck before a live stack is available.
-            if (locate == LocateExtra || locate == LocateDeck)
+            // Main Deck before a live stack is available.
+            if (locate == LocateDeck)
             {
                 int registered = GetRegisteredDeckCount(player, locate);
                 if (registered > 0) return registered;
@@ -498,16 +612,11 @@ namespace DuelLinksAccess
             catch { }
             if (engineCount > 0) return engineCount;
 
-            // Per-half-field DeckCardPlace fallback. In PvP the engine hollows
-            // out DLL_DuelGetCardNum for every locate including extra deck,
-            // and only the *top* card gets a CardRoot in goManager.cardRoots
-            // (so visual-walk undercounts a 6-card extra deck as 1). The half-
-            // field's DeckCardPlace.innerCards is the full list and is set
-            // when the deck is registered, so it works for the local player
-            // in PvP. Restricted to stack zones to avoid altering working
-            // single-occupancy paths.
             if (IsStackZone(locate))
             {
+                if (TryGetPvpStackCount(player, locate, out int pvpCount) && pvpCount > 0)
+                    return pvpCount;
+
                 var place = GetStackPlace(player, locate);
                 if (place != null)
                 {
@@ -515,20 +624,18 @@ namespace DuelLinksAccess
                     {
                         int n = place.innerCards?.Count ?? 0;
                         if (n > 0) return n;
-                        // Some places track count separately from innerCards
-                        // populating the list (e.g. while a draw animation is
-                        // pending). Fall back to localCardNum.
                         int alt = place.localCardNum;
                         if (alt > 0) return alt;
                     }
                     catch { }
                 }
+
+                int trackedCount = _pileTracker.GetCount(player, locate);
+                if (trackedCount > 0) return trackedCount;
             }
 
             // Visual fallback — last resort. For non-stack zones this is the
-            // primary PvP path. For stack zones it'll typically undercount in
-            // PvP (only top-of-stack materialized) but we keep it as a final
-            // safety net.
+            // primary PvP path.
             int count = 0;
             try
             {
@@ -679,8 +786,73 @@ namespace DuelLinksAccess
 
         public static uint GetCommandMask(int player, int locate, int slot)
         {
-            try { return Il2CppYgomGame.Duel.Engine.DLL_DuelComGetCommandMask(player, locate, slot); }
-            catch { return 0; }
+            try
+            {
+                uint mask = Il2CppYgomGame.Duel.Engine.DLL_DuelComGetCommandMask(player, locate, slot);
+                if (mask != 0) return mask;
+            }
+            catch { }
+
+            if (TryGetPvpEngineData(out var data))
+            {
+                try
+                {
+                    var bits = data.duelInfo?.Bits;
+                    if (bits != null)
+                    {
+                        const byte comBitType = (byte)Il2CppYgomGame.Duel.Engine.Bits.Type.ComBit;
+                        for (int i = 0; i < bits.Length; i++)
+                        {
+                            var b = bits[i];
+                            if (b != null
+                                && b.Player == player
+                                && b.Position == locate
+                                && b.Index == slot
+                                && b.Types == comBitType
+                                && b.Bit != 0)
+                            {
+                                DebugLogger.Log(LogCategory.Game, "DuelState",
+                                    $"PvP ComBit: p={player} loc={locate} slot={slot} mask=0x{b.Bit:X}");
+                                return b.Bit;
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            return 0;
+        }
+
+        /// <summary>Records a known uniqueId -&gt; cardDbId mapping from duel events.</summary>
+        public static void RememberCardId(int uniqueId, int cardDbId)
+        {
+            _pileTracker.RememberCardId(uniqueId, cardDbId);
+        }
+
+        /// <summary>
+        /// Resolves a card name from PvP engine data or the event-tracked
+        /// uid-&gt;cardId cache when CardRoot does not yet carry it.
+        /// </summary>
+        public static string TryGetKnownCardName(int uniqueId)
+        {
+            if (uniqueId <= 0) return null;
+
+            int cardId = 0;
+            if (TryFindPvpUidBaseByUid(uniqueId, out var uidBase))
+            {
+                try
+                {
+                    cardId = uidBase.stProp.CardID;
+                    if (cardId > 0) _pileTracker.RememberCardId(uniqueId, cardId);
+                }
+                catch { }
+            }
+
+            if (cardId <= 0)
+                cardId = _pileTracker.TryGetCardId(uniqueId);
+
+            return cardId > 0 ? ResolveCardName(cardId) : null;
         }
 
         public static int GetAttackTargetMask(int player, int locate)
@@ -708,10 +880,12 @@ namespace DuelLinksAccess
                     _inDuel = true;
                     _duelEnded = false;
                     _localSeat = -1; // matchmaking may have assigned a new seat
+                    _latchedHollow = false;
                     _currentPhase = Il2CppYgomGame.Duel.Engine.Phase.Null;
                     _turnTracker.Reset();
                     _faceDownBanished.Clear();
                     _faceTracker.Reset();
+                    _pileTracker.Reset();
                     _fieldActionVersion = 0;
                     _waitInputVersion = 0;
                     _lastWaitInputType = Il2CppYgomGame.Duel.Engine.MenuActType.Null;
@@ -729,11 +903,21 @@ namespace DuelLinksAccess
                     var origin = DuelPosition.Decode(p2);
                     var destination = DuelPosition.Decode(p3);
                     _faceTracker.ObserveCardMove(movedUid, origin, destination);
+                    int movedCardId = TryResolveMovedCardId(movedUid, origin, destination);
+                    _pileTracker.ObserveCardMove(movedUid, origin, destination, movedCardId);
                     if (destination.Locate == LocateBanished && !destination.IsFaceUp)
                         _faceDownBanished.Add(movedUid);
                     else
                         _faceDownBanished.Remove(movedUid);
                     _fieldActionVersion++;
+                    break;
+
+                case Il2CppYgomGame.Duel.Engine.ViewType.CardCheat:
+                    _pileTracker.RememberCardId(p3, p2);
+                    break;
+
+                case Il2CppYgomGame.Duel.Engine.ViewType.CardHappen:
+                    _pileTracker.RememberCardId(p3 & 0xFFFF, p2);
                     break;
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.CardSet:
@@ -818,10 +1002,12 @@ namespace DuelLinksAccess
             _inDuel = false;
             _duelEnded = false;
             _localSeat = -1;
+            _latchedHollow = false;
             _currentPhase = Il2CppYgomGame.Duel.Engine.Phase.Null;
             _turnTracker.Reset();
             _faceDownBanished.Clear();
             _faceTracker.Reset();
+            _pileTracker.Reset();
             _fieldActionVersion = 0;
             _waitInputVersion = 0;
             _lastWaitInputType = Il2CppYgomGame.Duel.Engine.MenuActType.Null;
@@ -1185,30 +1371,327 @@ namespace DuelLinksAccess
         }
 
         /// <summary>
-        /// True when the engine's card-state queries are empty even though
-        /// the visual layer has data — the signal that this is a PvP duel
-        /// (server runs the logic, local engine is a renderer). Compares
-        /// engine hand count vs nearHandCard.m_InfoList.Count.
+        /// True when the local duel engine is hollow (online PvP where the
+        /// server runs duel logic and the client engine is a renderer).
+        /// Uses Engine.IsOnline and Engine.pvpWork first, plus a sticky latch
+        /// so emptying the local player's hand never flips this back to false.
         /// </summary>
         public static bool IsEngineHollow
         {
             get
             {
+                bool isOnline = false;
+                bool hasPvpWork = false;
+                int engineHand = 0;
+                int visualHand = 0;
+
+                try { isOnline = Il2CppYgomGame.Duel.Engine.IsOnline; } catch { }
+                try { hasPvpWork = Il2CppYgomGame.Duel.Engine.s_instance?.pvpWork != null; } catch { }
                 try
                 {
                     int my = MyPlayerNum();
-                    int engineHand = 0;
                     try { engineHand = Il2CppYgomGame.Duel.Engine
                         .DLL_DuelGetCardNum(my, LocateHand); }
                     catch { }
-                    if (engineHand > 0) return false;
-
                     var hand = GetHandCardsFor(my);
-                    int visualHand = hand?.m_InfoList?.Count ?? 0;
-                    return visualHand > 0;
+                    visualHand = hand?.m_InfoList?.Count ?? 0;
                 }
-                catch { return false; }
+                catch { }
+
+                return DuelPvpStatePolicy.ResolveIsEngineHollow(
+                    isOnline,
+                    hasPvpWork,
+                    _latchedHollow,
+                    engineHand,
+                    visualHand,
+                    out _latchedHollow);
             }
+        }
+
+        private static bool TryGetPvpEngineData(
+            out Il2CppYgomGame.Duel.Engine.PvpEngineData data)
+        {
+            data = null;
+            try
+            {
+                data = Il2CppYgomGame.Duel.Engine.s_instance?.pvpWork?.currentEngineData;
+                return data != null;
+            }
+            catch
+            {
+                data = null;
+                return false;
+            }
+        }
+
+        private static bool TryFindPvpUidBase(
+            Il2CppYgomGame.Duel.Engine.PvpEngineData data,
+            int player,
+            int locate,
+            int slot,
+            out Il2CppYgomGame.Duel.Engine.PvpUIDBase uidBase)
+        {
+            uidBase = null;
+            if (data == null) return false;
+            try
+            {
+                uint key = Il2CppYgomGame.Duel.Engine._PosKey(player, locate, slot);
+                var uidBases = data.uidBases;
+                if (uidBases == null) return false;
+
+                var posTbl = data.posTbl;
+                if (posTbl != null && posTbl.TryGetValue(key, out ushort rawVal))
+                {
+                    var uidTbl = data.uidTbl;
+                    if (uidTbl != null && uidTbl.TryGetValue(rawVal, out ushort idx)
+                        && idx < uidBases.Length)
+                    {
+                        var candidate = uidBases[idx];
+                        if (candidate != null && candidate.wUid == rawVal)
+                        {
+                            uidBase = candidate;
+                            RememberPvpUidBase(uidBase);
+                            return true;
+                        }
+                    }
+
+                    if (rawVal < uidBases.Length)
+                    {
+                        var candidate = uidBases[rawVal];
+                        if (candidate != null
+                            && (candidate.nPos == key || candidate.wUid == rawVal))
+                        {
+                            uidBase = candidate;
+                            RememberPvpUidBase(uidBase);
+                            return true;
+                        }
+                    }
+
+                    for (int i = 0; i < uidBases.Length; i++)
+                    {
+                        var candidate = uidBases[i];
+                        if (candidate != null && candidate.wUid == rawVal)
+                        {
+                            uidBase = candidate;
+                            RememberPvpUidBase(uidBase);
+                            return true;
+                        }
+                    }
+                }
+
+                for (int i = 0; i < uidBases.Length; i++)
+                {
+                    var candidate = uidBases[i];
+                    if (candidate != null && candidate.nPos == key)
+                    {
+                        uidBase = candidate;
+                        RememberPvpUidBase(uidBase);
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static bool TryFindPvpUidBaseByUid(
+            int uid,
+            out Il2CppYgomGame.Duel.Engine.PvpUIDBase uidBase)
+        {
+            uidBase = null;
+            if (uid <= 0 || uid > ushort.MaxValue) return false;
+            if (!TryGetPvpEngineData(out var data)) return false;
+
+            try
+            {
+                var uidBases = data.uidBases;
+                if (uidBases == null) return false;
+
+                ushort key = (ushort)uid;
+                var uidTbl = data.uidTbl;
+                if (uidTbl != null && uidTbl.TryGetValue(key, out ushort idx)
+                    && idx < uidBases.Length)
+                {
+                    var candidate = uidBases[idx];
+                    if (candidate != null && candidate.wUid == key)
+                    {
+                        uidBase = candidate;
+                        RememberPvpUidBase(uidBase);
+                        return true;
+                    }
+                }
+
+                for (int i = 0; i < uidBases.Length; i++)
+                {
+                    var candidate = uidBases[i];
+                    if (candidate != null && candidate.wUid == key)
+                    {
+                        uidBase = candidate;
+                        RememberPvpUidBase(uidBase);
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static void RememberPvpUidBase(
+            Il2CppYgomGame.Duel.Engine.PvpUIDBase uidBase)
+        {
+            try
+            {
+                int cardId = uidBase.stProp.CardID;
+                if (cardId > 0)
+                    _pileTracker.RememberCardId(uidBase.wUid, cardId);
+            }
+            catch { }
+        }
+
+        private static bool TryGetPvpStackCount(
+            int player,
+            int locate,
+            out int count)
+        {
+            count = 0;
+            if (!TryGetPvpEngineData(out var data)) return false;
+            try
+            {
+                var posTbl = data.posTbl;
+                if (posTbl == null) return false;
+
+                for (int i = 0; i < 200; i++)
+                {
+                    uint key = Il2CppYgomGame.Duel.Engine._PosKey(player, locate, i);
+                    if (!posTbl.ContainsKey(key)) break;
+                    count++;
+                }
+
+                if (Main.DebugMode && count > 0)
+                {
+                    int uidBaseLen = data.uidBases?.Length ?? 0;
+                    int bitsLen = data.duelInfo?.Bits?.Length ?? 0;
+                    DebugLogger.Log(LogCategory.Game, "DuelState",
+                        $"PvP stack p={player} l={locate}: posTblCount={count} " +
+                        $"uidBases={uidBaseLen} bits={bitsLen}");
+                }
+                return true;
+            }
+            catch
+            {
+                count = 0;
+                return false;
+            }
+        }
+
+        private static bool TryGetPvpStackCard(
+            int player,
+            int locate,
+            int slot,
+            out CardSnapshot? card)
+        {
+            card = null;
+            if (slot < 0) return false;
+            if (!TryGetPvpEngineData(out var data)) return false;
+
+            if (locate == LocateExtra
+                && !ExtraDeckSourcePolicy.CanRevealIdentity(player, MyPlayerNum()))
+            {
+                return true;
+            }
+
+            if (!TryFindPvpUidBase(data, player, locate, slot, out var uidBase))
+                return false;
+
+            try
+            {
+                int uid = uidBase.wUid;
+                int cardId = 0;
+                try { cardId = uidBase.stProp.CardID; } catch { }
+                if (cardId <= 0) cardId = _pileTracker.TryGetCardId(uid);
+                if (cardId <= 0)
+                {
+                    var byUid = FindCardRootByUid(uid);
+                    if (byUid != null) return (card = MakeSnapshot(byUid, isFaceUp: locate == LocateGrave)).HasValue;
+                }
+
+                if (cardId > 0)
+                {
+                    card = BuildContentSnapshot(cardId, uid);
+                    return card.HasValue;
+                }
+
+                card = new CardSnapshot(uid, 0, null, 0, 0, 0,
+                    IsAttack: false, IsFaceUp: false);
+                return true;
+            }
+            catch
+            {
+                card = null;
+                return false;
+            }
+        }
+
+        private static int TryResolveMovedCardId(
+            int uid,
+            DuelPosition from,
+            DuelPosition to)
+        {
+            if (uid <= 0) return 0;
+
+            bool allowHiddenModel = IsMine(from.Player) || from.IsFaceUp || to.IsFaceUp;
+            try
+            {
+                var root = FindCardRootByUid(uid);
+                if (root != null)
+                {
+                    int id = 0;
+                    try { id = root.cardId; } catch { }
+                    if (id > 0 && id < 100000) return id;
+                    if (allowHiddenModel)
+                    {
+                        try
+                        {
+                            var model = root.cardPlane?.cardModel;
+                            if (model != null && model.cardId > 0 && model.cardId < 100000)
+                                return model.cardId;
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+
+            if (from.Locate == LocateHand)
+            {
+                try
+                {
+                    var hand = GetHandCardsFor(from.Player);
+                    var list = hand?.m_InfoList;
+                    if (list != null)
+                    {
+                        for (int i = 0; i < list.Count; i++)
+                        {
+                            var info = list[i];
+                            if (info != null && info.m_UniqueId == uid && info.m_Mrk > 0)
+                                return info.m_Mrk;
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            if (TryFindPvpUidBaseByUid(uid, out var uidBase))
+            {
+                try
+                {
+                    int id = uidBase.stProp.CardID;
+                    if (id > 0 && id < 100000) return id;
+                }
+                catch { }
+            }
+
+            return _pileTracker.TryGetCardId(uid);
         }
 
         private static string ResolveCardName(int cardDbId)

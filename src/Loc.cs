@@ -606,6 +606,13 @@ namespace DuelLinksAccess
             _english["duel_face_up"] = "Face up";
             _english["duel_face_down"] = "Face down";
             _english["duel_face_down_card"] = "Face-down card";
+            _english["duel_emo_opp_face_down_monster"] = "Opponent's face-down monster, Defense position";
+            _english["duel_emo_opp_face_down_spell_trap"] = "Opponent's face-down spell or trap";
+            _english["duel_emo_opp_face_down_banished"] = "Opponent's face-down banished card";
+            _english["duel_emo_opp_hand_card"] = "Opponent's hand card";
+            _english["duel_emo_opp_face_down_card"] = "Opponent's face-down card";
+            _english["duel_emo_my_face_down_monster"] = "{0}, Face down, Defense position";
+            _english["duel_emo_my_face_down_card"] = "{0}, Face down";
             _english["duel_attack_position"] = "Attack position";
             _english["duel_defense_position"] = "Defense position";
             _english["duel_card_stats"] = "ATK {0}, DEF {1}";
