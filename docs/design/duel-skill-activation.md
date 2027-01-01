@@ -7,6 +7,7 @@ In Yu-Gi-Oh! Duel Links, manually activated character skills are triggered from 
 ## Runtime behavior
 
 - `K` accesses the local duelist's main skill on demand. No automatic availability announcement is spoken during the turn.
+- During Draw Phase, drawing is manual (`Space` to draw, `K` to activate a Draw-Phase skill before drawing; Duel Links' native 10-second inactivity timer still runs untouched if neither is pressed). While `SkillDialogViewController`, `reqEnterSkillSequence`, `reqActivateSkill`, or `TouchPhase.WaitActivateSkill` is active, pending draw requests/swipes/fallbacks are suppressed so the engine cannot consume the draw out from under `DrawOperationMultiDraw`. While `DrawOperationMultiDraw` owns Draw Phase, `K` only triggers `DuelHUD.skillActivation` (and never bypasses it via `EmotionalCommand.OnSkill()` or `EngineDirect`, or after a draw animation has begun).
 - When the skill is currently activatable, the adapter triggers the game's native skill UI (`DuelHUD.skillActivation` first, then `EmotionalCommand.directSkillButton`, then `EmotionalCommand.OnSkill()`, with `Engine.DLL_DuelSkillActivate` only as a last-resort fallback in single-player when the local engine is not hollow).
 - Triggering the native UI opens `SkillDialogViewController` for two-step confirmation:
   - `DuelHandler.HandleSkillDialog()` takes immediate ownership (suppressing `DialogHandler`'s generic scan delay) and reads the skill name, full description, and any related card count.

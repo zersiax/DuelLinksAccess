@@ -230,6 +230,14 @@ namespace DuelLinksAccess
 
                 int localSkillId = GetLocalEquippedSkillId(me);
 
+                ProbeDrawOperation(
+                    out _,
+                    out bool inDrawOperation,
+                    out _,
+                    out bool drawAnimationRunning,
+                    out _,
+                    out _);
+
                 if (DiagnosticPolicy.ShouldCollect(Main.DebugMode))
                 {
                     string inputType = DuelState.InputType.ToString();
@@ -239,7 +247,8 @@ namespace DuelLinksAccess
                         + $"emButtonReady={emButtonReady} emButtonGoActive={emButtonGoActive} "
                         + $"emMethodAvailable={emMethodAvailable} "
                         + $"signal={_skillState.LocalSkillAvailable} "
-                        + $"engineActivatable={engineActivatable} inputType={inputType}");
+                        + $"engineActivatable={engineActivatable} inputType={inputType} "
+                        + $"inDrawOp={inDrawOperation} drawAnim={drawAnimationRunning}");
                 }
 
                 var trigger = DuelSkillPolicy.ChooseTrigger(
@@ -249,7 +258,9 @@ namespace DuelLinksAccess
                     emMethodAvailable,
                     availableSignal,
                     engineActivatable,
-                    isHollow);
+                    isHollow,
+                    inDrawOperation,
+                    drawAnimationRunning);
 
                 if (trigger == SkillTriggerSource.None)
                 {

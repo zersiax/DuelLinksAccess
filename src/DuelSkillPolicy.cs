@@ -83,7 +83,10 @@ namespace DuelLinksAccess
         /// <summary>
         /// Chooses the safest trigger path for the local player's main skill.
         /// Returns <see cref="SkillTriggerSource.None"/> while a skill cutscene
-        /// is already playing or when no availability signal is active.
+        /// or draw animation is already playing, or when no availability signal
+        /// is active. While DrawOperationMultiDraw owns the Draw Phase, only
+        /// <see cref="SkillTriggerSource.HudSkillActivation"/> is permitted so
+        /// DrawOperationMultiDraw's callbacks stay synchronized.
         /// </summary>
         public static SkillTriggerSource ChooseTrigger(
             bool isSkillNow,
@@ -92,13 +95,18 @@ namespace DuelLinksAccess
             bool emMethodAvailable,
             bool availableSignal,
             bool engineActivatable,
-            bool isEngineHollow)
+            bool isEngineHollow,
+            bool inDrawOperation = false,
+            bool drawInProgress = false)
         {
-            if (isSkillNow)
+            if (isSkillNow || drawInProgress)
                 return SkillTriggerSource.None;
 
             if (hudCanClick)
                 return SkillTriggerSource.HudSkillActivation;
+
+            if (inDrawOperation)
+                return SkillTriggerSource.None;
 
             if (emButtonReady)
                 return SkillTriggerSource.EmotionalCommandButton;

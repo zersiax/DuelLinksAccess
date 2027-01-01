@@ -253,4 +253,55 @@ public sealed class DuelSkillPolicyTests
             SkillDialogActionPolicy.CanConfirmActivation(
                 hasButton, interactable, alreadyActivated));
     }
+
+    [Fact]
+    public void ChooseTrigger_InDrawOperation_AllowsHudSkillActivationWhenNotDrawing()
+    {
+        var source = DuelSkillPolicy.ChooseTrigger(
+            isSkillNow: false,
+            hudCanClick: true,
+            emButtonReady: true,
+            emMethodAvailable: true,
+            availableSignal: true,
+            engineActivatable: true,
+            isEngineHollow: false,
+            inDrawOperation: true,
+            drawInProgress: false);
+
+        Assert.Equal(SkillTriggerSource.HudSkillActivation, source);
+    }
+
+    [Fact]
+    public void ChooseTrigger_InDrawOperation_BlocksFallbackPathsWhenHudNotClickable()
+    {
+        var source = DuelSkillPolicy.ChooseTrigger(
+            isSkillNow: false,
+            hudCanClick: false,
+            emButtonReady: true,
+            emMethodAvailable: true,
+            availableSignal: true,
+            engineActivatable: true,
+            isEngineHollow: false,
+            inDrawOperation: true,
+            drawInProgress: false);
+
+        Assert.Equal(SkillTriggerSource.None, source);
+    }
+
+    [Fact]
+    public void ChooseTrigger_BlocksAllTriggersWhenDrawAnimationInProgress()
+    {
+        var source = DuelSkillPolicy.ChooseTrigger(
+            isSkillNow: false,
+            hudCanClick: true,
+            emButtonReady: true,
+            emMethodAvailable: true,
+            availableSignal: true,
+            engineActivatable: true,
+            isEngineHollow: false,
+            inDrawOperation: true,
+            drawInProgress: true);
+
+        Assert.Equal(SkillTriggerSource.None, source);
+    }
 }

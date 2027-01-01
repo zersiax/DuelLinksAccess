@@ -16,7 +16,7 @@ namespace DuelLinksAccess
     ///   K — Access or activate your skill (Shift+K reads opponent's revealed skill)
     ///   I — Status (LP, phase, turn)
     ///   J — Toggle event log browsing
-    ///   Space — Retry automatic draw during Draw Phase
+    ///   Space — Draw card during Draw Phase
     ///   Result screen: Enter continues, Up/Down reach the other buttons
     ///   During log browsing:
     ///     Up/Down — Navigate entries (older/newer)
@@ -305,18 +305,45 @@ namespace DuelLinksAccess
             if (ProcessSkillKey(dialogActive))
                 return;
 
-            if (IsAutomaticDrawEligible()
+            if (!dialogActive
+                && IsAutomaticDrawEligible()
                 && InputManager.TryConsumeKeyDown(KeyCode.Space))
             {
+                ProbeDrawOperation(
+                    out _,
+                    out _,
+                    out bool skillSequenceActive,
+                    out bool drawAnimationRunning,
+                    out _,
+                    out _);
+                if (skillSequenceActive)
+                {
+                    DebugLogger.Log(LogCategory.Game, "DuelDraw",
+                        "Manual draw ignored: skill sequence is active");
+                    return;
+                }
+
                 try
                 {
-                    _automaticDraw.Retry(true, true, true,
+                    bool requested = _automaticDraw.RequestDraw(
+                        true,
+                        true,
+                        true,
+                        skillSequenceActive,
+                        drawAnimationRunning,
+                        Time.unscaledTime,
                         () => DispatchDrawCommand("Space retry"));
+                    if (requested)
+                    {
+                        DebugLogger.Log(LogCategory.Game, "DuelDraw",
+                            "Manual draw requested via Space");
+                        CompleteAutomaticDrawPresentation();
+                    }
                 }
                 catch (System.Exception ex)
                 {
                     DebugLogger.Log(LogCategory.Game, "DuelDraw",
-                        $"Space retry failed: {ex.Message}");
+                        $"Manual draw request failed: {ex.Message}");
                 }
                 return;
             }
@@ -369,16 +396,29 @@ namespace DuelLinksAccess
             bool drawPhase = DuelState.InputType
                 == Il2CppYgomGame.Duel.Engine.MenuActType.DrawPhase;
 
+            ProbeDrawOperation(
+                out _,
+                out _,
+                out bool skillSequenceActive,
+                out bool drawAnimationRunning,
+                out _,
+                out _);
+
             try
             {
-                _automaticDraw.Update(duelActive, localTurn, drawPhase,
+                _automaticDraw.Update(
+                    duelActive,
+                    localTurn,
+                    drawPhase,
+                    skillSequenceActive,
+                    drawAnimationRunning,
                     Time.unscaledTime,
                     () => DispatchDrawCommand("fallback"));
             }
             catch (System.Exception ex)
             {
                 DebugLogger.Log(LogCategory.Game, "DuelDraw",
-                    $"Automatic draw failed: {ex.Message}");
+                    $"Draw phase update failed: {ex.Message}");
             }
         }
 
@@ -389,6 +429,72 @@ namespace DuelLinksAccess
                 && DuelState.CurrentTurnPlayer == DuelState.MyPlayerNum()
                 && DuelState.InputType
                     == Il2CppYgomGame.Duel.Engine.MenuActType.DrawPhase;
+        }
+
+        internal static void ProbeDrawOperation(
+            out Il2CppYgomGame.Duel.DrawOperationMultiDraw operation,
+            out bool inDrawOperation,
+            out bool skillSequenceActive,
+            out bool drawAnimationRunning,
+            out bool swipeReady,
+            out bool detailReady)
+        {
+            operation = null;
+            inDrawOperation = false;
+            skillSequenceActive = IsSkillDialogActive;
+            drawAnimationRunning = false;
+            swipeReady = false;
+            detailReady = false;
+
+            try
+            {
+                operation = Il2CppYgomGame.Duel.DuelClient.instance?
+                    .worker3d?.drawOperation?
+                    .TryCast<Il2CppYgomGame.Duel.DrawOperationMultiDraw>();
+                bool opActive = operation != null
+                    && operation.step
+                        != Il2CppYgomGame.Duel.DrawOperationMultiDraw.Step.Finish;
+                inDrawOperation = opActive
+                    && DuelState.InputType
+                        == Il2CppYgomGame.Duel.Engine.MenuActType.DrawPhase;
+                if (opActive)
+                {
+                    var step = operation.step;
+                    var phase = operation.phase;
+                    skillSequenceActive = skillSequenceActive
+                        || operation.reqEnterSkillSequence
+                        || operation.reqActivateSkill
+                        || phase
+                            == Il2CppYgomGame.Duel.DrawOperationMultiDraw.TouchPhase.WaitActivateSkill
+                        || step
+                            == Il2CppYgomGame.Duel.DrawOperationMultiDraw.Step.WaitNoDeckDialog
+                        || step
+                            == Il2CppYgomGame.Duel.DrawOperationMultiDraw.Step.WaitNoDeckRunCommand;
+                    drawAnimationRunning =
+                        (step
+                                == Il2CppYgomGame.Duel.DrawOperationMultiDraw.Step.Touchable
+                            && phase
+                                >= Il2CppYgomGame.Duel.DrawOperationMultiDraw.TouchPhase.CallVoice)
+                        || step
+                            == Il2CppYgomGame.Duel.DrawOperationMultiDraw.Step.WaitBack;
+                    swipeReady = !skillSequenceActive
+                        && step
+                            == Il2CppYgomGame.Duel.DrawOperationMultiDraw.Step.Touchable
+                        && phase
+                            == Il2CppYgomGame.Duel.DrawOperationMultiDraw.TouchPhase.Neutral
+                        && operation.deckPlace != null;
+                    detailReady = !skillSequenceActive
+                        && step
+                            == Il2CppYgomGame.Duel.DrawOperationMultiDraw.Step.Touchable
+                        && phase
+                            == Il2CppYgomGame.Duel.DrawOperationMultiDraw.TouchPhase.WaitDetail;
+                }
+            }
+            catch (System.Exception ex)
+            {
+                DebugLogger.Log(LogCategory.Game, "DuelDraw",
+                    $"Draw operation probe failed: {ex.Message}");
+            }
         }
 
         private static void DispatchDrawCommand(string source)
@@ -405,59 +511,45 @@ namespace DuelLinksAccess
 
         private void CompleteAutomaticDrawPresentation()
         {
-            Il2CppYgomGame.Duel.DrawOperationMultiDraw operation = null;
-            bool ready = false;
+            ProbeDrawOperation(
+                out var operation,
+                out _,
+                out bool skillSequenceActive,
+                out _,
+                out bool ready,
+                out bool detailReady);
 
             try
             {
-                operation = Il2CppYgomGame.Duel.DuelClient.instance?
-                    .worker3d?.drawOperation?
-                    .TryCast<Il2CppYgomGame.Duel.DrawOperationMultiDraw>();
-                ready = operation != null
-                    && operation.step
-                        == Il2CppYgomGame.Duel.DrawOperationMultiDraw.Step.Touchable
-                    && (operation.phase
-                            == Il2CppYgomGame.Duel.DrawOperationMultiDraw.TouchPhase.Neutral
-                        || operation.phase
-                            == Il2CppYgomGame.Duel.DrawOperationMultiDraw.TouchPhase.Touching)
-                    && operation.deckPlace != null;
-            }
-            catch (System.Exception ex)
-            {
-                DebugLogger.Log(LogCategory.Game, "DuelDraw",
-                    $"Draw operation probe failed: {ex.Message}");
-            }
-
-            try
-            {
-                _automaticDraw.CompleteGesture(ready, Time.unscaledTime,
+                _automaticDraw.CompleteGesture(
+                    ready,
+                    skillSequenceActive,
+                    Time.unscaledTime,
                     () => SwipeDrawCard(operation));
             }
             catch (System.Exception ex)
             {
                 DebugLogger.Log(LogCategory.Game, "DuelDraw",
-                    $"Automatic draw gesture failed: {ex.Message}");
+                    $"Draw gesture failed: {ex.Message}");
             }
 
-            bool detailReady = operation != null
-                && operation.step
-                    == Il2CppYgomGame.Duel.DrawOperationMultiDraw.Step.Touchable
-                && operation.phase
-                    == Il2CppYgomGame.Duel.DrawOperationMultiDraw.TouchPhase.WaitDetail;
             try
             {
-                _automaticDraw.CompleteDetail(detailReady, () =>
-                {
-                    operation.time = Il2CppYgomGame.Duel.DrawOperationMultiDraw
-                        .waitDetailPhaseTimeLimit;
-                    DebugLogger.Log(LogCategory.Game, "DuelDraw",
-                        "Advanced automatic draw card detail");
-                });
+                _automaticDraw.CompleteDetail(
+                    detailReady,
+                    skillSequenceActive,
+                    () =>
+                    {
+                        operation.time = Il2CppYgomGame.Duel.DrawOperationMultiDraw
+                            .waitDetailPhaseTimeLimit;
+                        DebugLogger.Log(LogCategory.Game, "DuelDraw",
+                            "Advanced draw card detail");
+                    });
             }
             catch (System.Exception ex)
             {
                 DebugLogger.Log(LogCategory.Game, "DuelDraw",
-                    $"Automatic draw detail advance failed: {ex.Message}");
+                    $"Draw detail advance failed: {ex.Message}");
             }
         }
 
