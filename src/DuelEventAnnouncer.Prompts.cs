@@ -58,6 +58,15 @@ namespace DuelLinksAccess
             ScreenReader.Say(Loc.Get("duel_advancing_phase", GetPhaseName(phase)));
         }
 
+        /// <summary>
+        /// Cancels a pending "Your move" cue (e.g. after a rejected PvP
+        /// command caused the server to re-send WaitInput(MainPhase)).
+        /// </summary>
+        public static void SuppressPendingYourMove()
+        {
+            _yourMoveDeadline = -1f;
+        }
+
         #endregion
 
         #region Turn cues
@@ -143,6 +152,8 @@ namespace DuelLinksAccess
                 _pendingPrompts.RemoveAt(i--);
 
                 if (DuelHandler.IsPromptRead(prompt.Text)) continue;
+                if (prompt.Text == Loc.Get("duel_dialog")
+                    && DuelHandler.HasRecentPrompt()) continue;
                 if (prompt.OnlyWhileWaiting && !IsWaitingForTiming()) continue;
                 Announce(prompt.Text);
             }
@@ -193,8 +204,12 @@ namespace DuelLinksAccess
 
             if (string.IsNullOrEmpty(text))
             {
-                // p3 = 0 marks prompts the game does not stop for
-                if (param3 == 0) return;
+                if (!DuelPvpStatePolicy.ShouldSpeakFallbackDialogPrompt(
+                    isEmptyText: true,
+                    DuelState.IsEngineHollow,
+                    param3,
+                    DuelHandler.HasRecentPrompt()))
+                    return;
                 text = Loc.Get("duel_dialog");
             }
 

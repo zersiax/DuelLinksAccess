@@ -54,6 +54,7 @@ namespace DuelLinksAccess
 
         // Battle position dialog — ATK or DEF position choice
         private bool _bpDialogAnnounced;
+        private float _bpDialogCooldown; // Grace period after confirm/cancel
 
         // Select-effect dialog (SelectEffectDialog) — the tabbed picker shown when
         // a card has multiple effects to choose from. Each effect is a tab; the OK
@@ -122,6 +123,8 @@ namespace DuelLinksAccess
                 _lastYesNoText = "";
                 _yesNoCooldown = 0f;
                 _yesNoOpenedSignal = false;
+                _bpDialogAnnounced = false;
+                _bpDialogCooldown = 0f;
                 _selEffAnnounced = false;
                 _selEffIndex = 0;
                 _selEffCooldown = 0f;
@@ -724,6 +727,12 @@ namespace DuelLinksAccess
         {
             if (!IsActive) return false;
 
+            if (_bpDialogCooldown > 0f)
+            {
+                _bpDialogCooldown -= Time.deltaTime;
+                return false;
+            }
+
             try
             {
                 var client = Il2CppYgomGame.Duel.DuelClient.instance;
@@ -753,8 +762,11 @@ namespace DuelLinksAccess
                 if (!_bpDialogAnnounced)
                 {
                     _bpDialogAnnounced = true;
-                    ScreenReader.SayQueued(Loc.Get("duel_battle_position"));
+                    string prompt = Loc.Get("duel_battle_position");
+                    NotePromptOpen(prompt);
+                    ScreenReader.SayQueued(prompt);
                 }
+                KeepPromptOpen();
 
                 // Enter or 1 = ATK position
                 if (InputManager.TryConsumeKeyDown(KeyCode.Return)
@@ -764,6 +776,7 @@ namespace DuelLinksAccess
                     bpDlg.OnConfirm();
                     ScreenReader.Say(Loc.Get("duel_atk_position"));
                     _bpDialogAnnounced = false;
+                    _bpDialogCooldown = 0.5f;
                     return true;
                 }
 
@@ -774,6 +787,7 @@ namespace DuelLinksAccess
                     bpDlg.OnConfirm();
                     ScreenReader.Say(Loc.Get("duel_def_position"));
                     _bpDialogAnnounced = false;
+                    _bpDialogCooldown = 0.5f;
                     return true;
                 }
 
@@ -782,6 +796,7 @@ namespace DuelLinksAccess
                 {
                     bpDlg.OnBack();
                     _bpDialogAnnounced = false;
+                    _bpDialogCooldown = 0.5f;
                     return true;
                 }
 

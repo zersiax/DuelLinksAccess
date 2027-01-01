@@ -48,6 +48,9 @@ namespace DuelLinksAccess
 
         private static readonly List<PendingPositionChange> _pendingPositionChanges = new();
         private const float PositionReadDelaySeconds = 0.10f;
+        private static readonly Dictionary<(int Player, int Locate), float> _recentPositionTurns = new();
+        private static readonly Dictionary<(int Player, int Locate), float> _recentFlipSummons = new();
+        private const float FlipTurnDedupWindow = 0.75f;
 
         #endregion
 
@@ -150,16 +153,17 @@ namespace DuelLinksAccess
                     _turnAnnouncements.Reset();
                     _lastAnnouncedPhase = -1;
                     DuelPositionTracker.Reset();
-                    ResetCardEvents();
+                    ResetCardEvents(preservePreDuelDraws: true);
                     ResetCues();
                     DumpPlayerSeats();
                     Announce(Loc.Get("duel_started"));
+                    BeginOpeningDrawFlush(UnityEngine.Time.unscaledTime);
                     break;
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.DuelEnd:
                     Announce(Loc.Get("duel_ended"));
                     DuelPositionTracker.Reset();
-                    ResetCardEvents();
+                    ResetCardEvents(preservePreDuelDraws: false);
                     ResetCues();
                     break;
 
@@ -200,8 +204,11 @@ namespace DuelLinksAccess
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.CutinDraw:
                     if (param1 == 0 || param1 == 1)
+                    {
                         _drawCutinDeadline[param1] =
-                            UnityEngine.Time.unscaledTime + DrawNameTimeout;
+                            UnityEngine.Time.unscaledTime + DrawCutinFallbackTimeout;
+                        _drawCutinAnnouncedAt[param1] = -100f;
+                    }
                     break;
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.CardMove:
@@ -225,6 +232,10 @@ namespace DuelLinksAccess
                     HandleActivate(param1, param2);
                     break;
 
+                case Il2CppYgomGame.Duel.Engine.ViewType.CardHappen:
+                    HandleCardHappen(param1, param2, param3);
+                    break;
+
                 case Il2CppYgomGame.Duel.Engine.ViewType.CardSet:
                     HandleCardSet(param1, param2);
                     break;
@@ -239,8 +250,20 @@ namespace DuelLinksAccess
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.CutinReverse:
                     // Flip-summon (face-down DEF -> face-up ATK) animation.
-                    DuelPositionTracker.SetAttack(TryResolveUniqueId(param2, param3));
-                    AnnounceCardEvent("duel_flip_summoned", param1, param2, param3);
+                    {
+                        var revPos = DuelPosition.Decode(param1);
+                        if (revPos.IsMonsterZone)
+                            _recentFlipSummons[(revPos.Player, revPos.Locate)] =
+                                UnityEngine.Time.unscaledTime;
+                        int revUid = TryResolveUniqueId(param2, param3);
+                        if (revUid <= 0 && revPos.IsMonsterZone)
+                        {
+                            revUid = DuelState.GetFieldCard(
+                                revPos.Player, revPos.Locate, 0)?.UniqueId ?? 0;
+                        }
+                        DuelPositionTracker.SetAttack(revUid);
+                        AnnounceCardEvent("duel_flip_summoned", param1, param2, param3);
+                    }
                     break;
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.CutinFlip:
@@ -297,7 +320,7 @@ namespace DuelLinksAccess
                     break;
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.CardFlipTurn:
-                    HandleFlipTurn(param1, param2);
+                    HandleFlipTurn(param1, param2, param3);
                     break;
             }
         }
@@ -343,7 +366,7 @@ namespace DuelLinksAccess
             _pendingPhaseAnnouncement = false;
             _pendingPhaseDeadline = -1f;
             _pendingPositionChanges.Clear();
-            ResetCardEvents();
+            ResetCardEvents(preservePreDuelDraws: false);
             ResetCues();
             DuelPositionTracker.Reset();
             DuelState.Reset();
@@ -353,12 +376,17 @@ namespace DuelLinksAccess
 
         #region Private Methods
 
-        private static void Announce(string message)
+        private static void Announce(string message, bool allowDuplicate = false)
         {
             if (string.IsNullOrEmpty(message)) return;
 
             float time = UnityEngine.Time.unscaledTime;
-            if (message == _lastMessage && time - _lastMessageTime < ThrottleSeconds)
+            if (DuelPvpStatePolicy.ShouldThrottleAnnouncement(
+                message,
+                _lastMessage,
+                time - _lastMessageTime,
+                ThrottleSeconds,
+                allowDuplicate))
                 return;
 
             _lastMessage = message;
@@ -567,6 +595,10 @@ namespace DuelLinksAccess
                     player, locate, 0);
             }
             catch { }
+            if (uid <= 0 && locate > 0)
+            {
+                uid = DuelState.GetFieldCard(player, locate, 0)?.UniqueId ?? 0;
+            }
 
             DebugLogger.Log(LogCategory.Game, "DuelEvent",
                 $"CutinTurn: p1={param1}, p2={param2}, p3={param3}, " +
@@ -587,7 +619,8 @@ namespace DuelLinksAccess
                 return;
             }
 
-            AnnouncePositionChange(player, uid, isDef);
+            _recentPositionTurns[(player, locate)] = UnityEngine.Time.unscaledTime;
+            AnnouncePositionChange(player, locate, uid, isDef);
         }
 
         private static void ResolvePendingPositionChanges()
@@ -611,15 +644,20 @@ namespace DuelLinksAccess
 
                 bool? isDefense = DuelPositionTracker.ApplyPositionChange(
                     pending.UniqueId, observedIsDefense);
+                _recentPositionTurns[(pending.Player, pending.Locate)] = now;
                 AnnouncePositionChange(
-                    pending.Player, pending.UniqueId, isDefense);
+                    pending.Player, pending.Locate, pending.UniqueId, isDefense);
             }
         }
 
         private static void AnnouncePositionChange(
-            int player, int uid, bool? isDef)
+            int player, int locate, int uid, bool? isDef)
         {
-            string cardName = TryGetCardName(uid) ?? Loc.Get("duel_a_card");
+            string cardName = TryGetCardName(uid)
+                ?? (locate > 0
+                    ? DuelState.GetFieldCard(player, locate, 0)?.Name
+                    : null)
+                ?? Loc.Get("duel_a_card");
             if (!isDef.HasValue)
             {
                 string genericKey = player == MyPlayerNum()
@@ -653,11 +691,16 @@ namespace DuelLinksAccess
                     player, locate, 0);
             }
             catch { }
+            if (uid <= 0 && DuelPosition.IsMonsterLocate(locate))
+            {
+                uid = DuelState.GetFieldCard(player, locate, 0)?.UniqueId ?? 0;
+            }
 
             DebugLogger.Log(LogCategory.Game, "DuelEvent",
                 $"CutinFlip: player={player}, locate={locate}, uid={uid}");
 
-            if (uid > 0) DuelPositionTracker.SetDefense(uid);
+            if (uid > 0 && DuelPosition.IsMonsterLocate(locate))
+                DuelPositionTracker.SetDefense(uid);
         }
 
         /// <summary>
@@ -688,15 +731,16 @@ namespace DuelLinksAccess
                     // Fall back to engine lookup, but only when we've already
                     // confirmed a CardRoot exists for this uid — that filters
                     // out spurious locate-as-uid hits.
-                    if (root == null) return null;
+                    if (root == null) return DuelState.TryGetKnownCardName(possibleUniqueId);
                     try
                     {
                         cardId = (int)Il2CppYgomGame.Duel.Engine
                             .DLL_DuelGetCardIDByUniqueID2(possibleUniqueId);
                     }
-                    catch { return null; }
+                    catch { return DuelState.TryGetKnownCardName(possibleUniqueId); }
                 }
-                if (cardId <= 0 || cardId > 100000) return null;
+                if (cardId <= 0 || cardId > 100000)
+                    return DuelState.TryGetKnownCardName(possibleUniqueId);
 
                 var content = Il2CppYgomGame.Card.Content.Instance;
                 if (content == null) return null;

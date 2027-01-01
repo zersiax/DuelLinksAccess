@@ -117,6 +117,41 @@ public sealed class DuelEventDecoderTests
         Assert.Empty(DuelEventDecoder.CoinResults(0, 1));
     }
 
+    [Theory]
+    // Non-monster zone (Spell/Trap locate 9) -> None
+    [InlineData(0, 9, true, false, 1, 0, false, false, MonsterFlipTurnAnnouncement.None)]
+    // Face-down result -> TurnedFaceDown
+    [InlineData(0, 2, false, true, 0, 4, false, false, MonsterFlipTurnAnnouncement.TurnedFaceDown)]
+    // Recently flip-summoned -> suppressed
+    [InlineData(0, 2, true, false, 0, 0, false, true, MonsterFlipTurnAnnouncement.None)]
+    // Recently announced by CutinTurn -> suppressed
+    [InlineData(0, 2, true, false, 0, 2, true, false, MonsterFlipTurnAnnouncement.None)]
+    // Live battle position switch (DEF -> ATK): p1=16388, p2=0, p3=2
+    [InlineData(0, 2, true, false, 0, 2, false, false, MonsterFlipTurnAnnouncement.SwitchedToAttack)]
+    // Battle position switch (ATK -> DEF): p2=0, p3=2, IsDefense=true
+    [InlineData(0, 2, true, true, 0, 2, false, false, MonsterFlipTurnAnnouncement.SwitchedToDefense)]
+    // Live attacked face-down monster flip: p1=49156, p2=1, p3=1
+    [InlineData(0, 2, true, true, 1, 1, false, false, MonsterFlipTurnAnnouncement.FlippedFaceUp)]
+    public void ClassifyMonsterFlipTurn_DistinguishesTurnsFromFlips(
+        int player,
+        int locate,
+        bool isFaceUp,
+        bool isDefense,
+        int param2,
+        int param3,
+        bool wasRecentlyTurnedByCutin,
+        bool wasRecentlyFlipSummoned,
+        MonsterFlipTurnAnnouncement expected)
+    {
+        var post = new DuelPosition(player, locate, 0, isFaceUp, isDefense);
+        Assert.Equal(expected, DuelEventDecoder.ClassifyMonsterFlipTurn(
+            post,
+            param2,
+            param3,
+            wasRecentlyTurnedByCutin,
+            wasRecentlyFlipSummoned));
+    }
+
     [Fact]
     public void ClassifyPrompt_UsesTextIds()
     {
