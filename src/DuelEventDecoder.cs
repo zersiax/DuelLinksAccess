@@ -92,6 +92,15 @@ namespace DuelLinksAccess
         ContactFusion = 100,
     }
 
+    /// <summary>Battle position announced for a Special Summon.</summary>
+    public enum SpecialSummonPositionMode
+    {
+        None,
+        Attack,
+        Defense,
+        FaceDownDefense,
+    }
+
     /// <summary>
     /// Decodes the integer parameters of DuelClient.RunEffect events. Layouts
     /// were read from live logs and from the game's own duel-log writer
@@ -179,6 +188,33 @@ namespace DuelLinksAccess
             int kind = runFusionParam3 >> 16;
             return Enum.IsDefined(typeof(SpecialSummonKind), kind)
                 ? (SpecialSummonKind)kind : SpecialSummonKind.Generic;
+        }
+
+        /// <summary>
+        /// Classifies the battle position to announce for a Special Summon.
+        /// Link and Maximum monsters have no Defense position and return None.
+        /// </summary>
+        public static SpecialSummonPositionMode ClassifySpecialSummonPosition(
+            SpecialSummonKind kind, DuelPosition position)
+        {
+            if (kind == SpecialSummonKind.Link || kind == SpecialSummonKind.Maximum)
+                return SpecialSummonPositionMode.None;
+            if (!position.IsFaceUp)
+                return SpecialSummonPositionMode.FaceDownDefense;
+            return position.IsDefense
+                ? SpecialSummonPositionMode.Defense
+                : SpecialSummonPositionMode.Attack;
+        }
+
+        /// <summary>
+        /// Whether the local player may hear the name of a Special Summoned monster.
+        /// Own monsters are always public to the owner; opposing monsters summoned
+        /// face-down stay hidden.
+        /// </summary>
+        public static bool CanRevealSpecialSummonName(
+            DuelPosition position, int localPlayer)
+        {
+            return position.Player == localPlayer || position.IsFaceUp;
         }
 
         /// <summary>Position of the link in its chain (ChainSet / ChainRun p3).</summary>

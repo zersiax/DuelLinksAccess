@@ -517,6 +517,10 @@ namespace DuelLinksAccess
             _english["duel_subject_opponent_unknown"] = "An opponent's card";
             _english["duel_summoned_mine"] = "{0} {1}";
             _english["duel_summoned_opponent"] = "Opponent {1} {0}";
+            _english["duel_summoned_mine_pos"] = "{0} {1} in {2}";
+            _english["duel_summoned_opponent_pos"] = "Opponent {1} {0} in {2}";
+            _english["duel_summon_pos_face_down_defense"] = "face-down Defense position";
+            _english["duel_a_monster_lower"] = "a monster";
             _english["duel_summon_normal"] = "summoned";
             _english["duel_summon_special"] = "special summoned";
             _english["duel_summon_fusion"] = "fusion summoned";

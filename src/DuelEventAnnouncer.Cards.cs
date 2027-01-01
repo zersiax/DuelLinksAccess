@@ -210,16 +210,47 @@ namespace DuelLinksAccess
                 SpecialSummonKind.Maximum => "duel_summon_maximum",
                 _ => "duel_summon_special",
             });
-            AnnounceSummon(verb, position, uid);
+            var positionMode = DuelEventDecoder.ClassifySpecialSummonPosition(
+                kind, position);
+            AnnounceSummon(verb, position, uid, positionMode);
         }
 
         private static void AnnounceSummon(
-            string verb, DuelPosition position, int uid)
+            string verb,
+            DuelPosition position,
+            int uid,
+            SpecialSummonPositionMode positionMode = SpecialSummonPositionMode.None)
         {
             NoteCardEvent(uid);
-            string name = ResolveName(uid, position.Player, position.Locate)
-                ?? Loc.Get("duel_a_monster");
-            Announce(Loc.Get(DuelState.IsMine(position.Player)
+            bool isMine = DuelState.IsMine(position.Player);
+            bool revealName = positionMode == SpecialSummonPositionMode.None
+                || DuelEventDecoder.CanRevealSpecialSummonName(position, MyPlayerNum());
+            string name = revealName
+                ? ResolveName(uid, position.Player, position.Locate)
+                : null;
+            if (name == null)
+            {
+                name = Loc.Get(isMine ? "duel_a_monster" : "duel_a_monster_lower");
+            }
+
+            string posText = positionMode switch
+            {
+                SpecialSummonPositionMode.Attack => Loc.Get("duel_attack_position"),
+                SpecialSummonPositionMode.Defense => Loc.Get("duel_defense_position"),
+                SpecialSummonPositionMode.FaceDownDefense
+                    => Loc.Get("duel_summon_pos_face_down_defense"),
+                _ => null,
+            };
+
+            if (posText != null)
+            {
+                Announce(Loc.Get(isMine
+                    ? "duel_summoned_mine_pos" : "duel_summoned_opponent_pos",
+                    name, verb, posText));
+                return;
+            }
+
+            Announce(Loc.Get(isMine
                 ? "duel_summoned_mine" : "duel_summoned_opponent", name, verb));
         }
 

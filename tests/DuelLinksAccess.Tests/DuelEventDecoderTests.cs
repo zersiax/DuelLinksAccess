@@ -102,6 +102,50 @@ public sealed class DuelEventDecoderTests
         Assert.Equal(expected, DuelEventDecoder.SummonKind(param3));
     }
 
+    [Theory]
+    // Live face-up Defense (49156 = 0xC004)
+    [InlineData(SpecialSummonKind.Generic, 49156, SpecialSummonPositionMode.Defense)]
+    // Live face-up Attack (16389 = 0x4005)
+    [InlineData(SpecialSummonKind.Generic, 16389, SpecialSummonPositionMode.Attack)]
+    // Extra Deck / Ritual / Pendulum kinds with Attack & Defense
+    [InlineData(SpecialSummonKind.Fusion, 16397, SpecialSummonPositionMode.Attack)]
+    [InlineData(SpecialSummonKind.Fusion, 49156, SpecialSummonPositionMode.Defense)]
+    [InlineData(SpecialSummonKind.Synchro, 16396, SpecialSummonPositionMode.Attack)]
+    [InlineData(SpecialSummonKind.Synchro, 49156, SpecialSummonPositionMode.Defense)]
+    [InlineData(SpecialSummonKind.Xyz, 16396, SpecialSummonPositionMode.Attack)]
+    [InlineData(SpecialSummonKind.Xyz, 49156, SpecialSummonPositionMode.Defense)]
+    [InlineData(SpecialSummonKind.Ritual, 16388, SpecialSummonPositionMode.Attack)]
+    [InlineData(SpecialSummonKind.Pendulum, 49156, SpecialSummonPositionMode.Defense)]
+    // Face-down Defense (bit 14 clear, bit 15 set: 0x8004 = 32772)
+    [InlineData(SpecialSummonKind.Generic, 32772, SpecialSummonPositionMode.FaceDownDefense)]
+    // Positionless summon kinds omit battle position
+    [InlineData(SpecialSummonKind.Link, 16396, SpecialSummonPositionMode.None)]
+    [InlineData(SpecialSummonKind.Maximum, 16388, SpecialSummonPositionMode.None)]
+    public void ClassifySpecialSummonPosition_CoversAttackDefenseFaceDownAndPositionlessKinds(
+        SpecialSummonKind kind,
+        int packed,
+        SpecialSummonPositionMode expected)
+    {
+        Assert.Equal(expected, DuelEventDecoder.ClassifySpecialSummonPosition(
+            kind, DuelPosition.Decode(packed)));
+    }
+
+    [Theory]
+    [InlineData(0, true, 0, true)]
+    [InlineData(0, false, 0, true)]
+    [InlineData(1, true, 0, true)]
+    [InlineData(1, false, 0, false)]
+    public void CanRevealSpecialSummonName_HidesOpponentFaceDownOnly(
+        int player,
+        bool isFaceUp,
+        int localPlayer,
+        bool expected)
+    {
+        var position = new DuelPosition(player, 2, 0, isFaceUp, !isFaceUp);
+        Assert.Equal(expected, DuelEventDecoder.CanRevealSpecialSummonName(
+            position, localPlayer));
+    }
+
     [Fact]
     public void Chain_SplitsLiveValue()
     {
