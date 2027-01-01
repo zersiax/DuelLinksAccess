@@ -99,7 +99,8 @@ namespace DuelLinksAccess
                 _pendingDraws.RemoveAt(i--);
                 Announce(name != null
                     ? Loc.Get("duel_drew_named", name)
-                    : Loc.Get("duel_drew_card"));
+                    : Loc.Get("duel_drew_card"),
+                    allowDuplicate: true);
             }
 
             if (_opponentDraws > 0 && now >= _opponentDrawDeadline)

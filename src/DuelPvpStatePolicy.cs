@@ -189,5 +189,22 @@ namespace DuelLinksAccess
                 && lastCutinFallbackAnnouncedAt >= 0f
                 && (now - lastCutinFallbackAnnouncedAt) <= suppressWindowSeconds;
         }
+
+        /// <summary>
+        /// Returns true when an announcement matches the previous one within the
+        /// dedup window and the caller did not opt out (for example, distinct
+        /// consecutive draws of two copies of the same card in one frame).
+        /// </summary>
+        public static bool ShouldThrottleAnnouncement(
+            string message,
+            string lastMessage,
+            float elapsedSeconds,
+            float throttleSeconds,
+            bool allowDuplicate)
+        {
+            return !allowDuplicate
+                && message == lastMessage
+                && elapsedSeconds < throttleSeconds;
+        }
     }
 }

@@ -166,4 +166,30 @@ public sealed class DuelPvpStatePolicyTests
             now,
             suppressWindowSeconds));
     }
+
+    [Theory]
+    // Identical message within window -> throttled unless caller allows duplicates
+    [InlineData("Drew Dark Magician", "Drew Dark Magician", 0.0f, 0.3f, false, true)]
+    [InlineData("Drew Dark Magician", "Drew Dark Magician", 0.1f, 0.3f, false, true)]
+    [InlineData("Drew Dark Magician", "Drew Dark Magician", 0.0f, 0.3f, true, false)]
+    [InlineData("Drew Dark Magician", "Drew Dark Magician", 0.1f, 0.3f, true, false)]
+    // Identical message at/after window -> allowed
+    [InlineData("Drew Dark Magician", "Drew Dark Magician", 0.3f, 0.3f, false, false)]
+    // Different message within window -> allowed
+    [InlineData("Drew Eternal Soul", "Drew Dark Magician", 0.0f, 0.3f, false, false)]
+    public void ShouldThrottleAnnouncement_RespectsAllowDuplicateForConsecutiveDraws(
+        string message,
+        string lastMessage,
+        float elapsedSeconds,
+        float throttleSeconds,
+        bool allowDuplicate,
+        bool expected)
+    {
+        Assert.Equal(expected, DuelPvpStatePolicy.ShouldThrottleAnnouncement(
+            message,
+            lastMessage,
+            elapsedSeconds,
+            throttleSeconds,
+            allowDuplicate));
+    }
 }

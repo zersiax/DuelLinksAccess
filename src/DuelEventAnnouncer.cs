@@ -376,12 +376,17 @@ namespace DuelLinksAccess
 
         #region Private Methods
 
-        private static void Announce(string message)
+        private static void Announce(string message, bool allowDuplicate = false)
         {
             if (string.IsNullOrEmpty(message)) return;
 
             float time = UnityEngine.Time.unscaledTime;
-            if (message == _lastMessage && time - _lastMessageTime < ThrottleSeconds)
+            if (DuelPvpStatePolicy.ShouldThrottleAnnouncement(
+                message,
+                _lastMessage,
+                time - _lastMessageTime,
+                ThrottleSeconds,
+                allowDuplicate))
                 return;
 
             _lastMessage = message;
