@@ -10,49 +10,90 @@ public sealed class AutomaticDrawControllerTests
         T0 + AutomaticDrawController.GestureWaitSeconds + 0.1f;
 
     [Fact]
-    public void Update_ArmsGestureWithoutDispatchingCommand()
+    public void Update_DoesNotArmGestureOrFallbackAutomaticallyDuringDrawPhase()
     {
         var controller = new AutomaticDrawController();
         int dispatches = 0;
         int completions = 0;
 
-        bool fallback = controller.Update(true, true, true, T0, () => dispatches++);
-        bool swiped = controller.CompleteGesture(true, T0 + 0.5f, () => completions++);
+        bool first = controller.Update(
+            true, true, true, false, false, T0, () => dispatches++);
+        bool late = controller.Update(
+            true, true, true, false, false, T0 + 30f, () => dispatches++);
+        bool swiped = controller.CompleteGesture(
+            true, false, T0 + 30f, () => completions++);
 
-        Assert.False(fallback);
+        Assert.False(first);
+        Assert.False(late);
+        Assert.False(swiped);
+        Assert.Equal(0, dispatches);
+        Assert.Equal(0, completions);
+    }
+
+    [Fact]
+    public void RequestDraw_ArmsGestureWithoutDispatchingCommand()
+    {
+        var controller = new AutomaticDrawController();
+        int dispatches = 0;
+        int completions = 0;
+
+        controller.Update(true, true, true, false, false, T0, () => dispatches++);
+        bool requested = controller.RequestDraw(
+            true, true, true, false, false, T0, () => dispatches++);
+        bool swiped = controller.CompleteGesture(
+            true, false, T0 + 0.1f, () => completions++);
+
+        Assert.True(requested);
         Assert.Equal(0, dispatches);
         Assert.True(swiped);
         Assert.Equal(1, completions);
     }
 
     [Theory]
-    [InlineData(false, true, true)]
-    [InlineData(true, false, true)]
-    [InlineData(true, true, false)]
-    public void Update_DoesNotArmWhenStateIsIneligible(
+    [InlineData(false, true, true, false, false)]
+    [InlineData(true, false, true, false, false)]
+    [InlineData(true, true, false, false, false)]
+    [InlineData(true, true, true, true, false)]
+    [InlineData(true, true, true, false, true)]
+    public void RequestDraw_DoesNotArmWhenIneligibleOrBlocked(
         bool duelActive,
         bool localTurn,
-        bool drawPhase)
+        bool drawPhase,
+        bool skillSequenceActive,
+        bool drawAnimationRunning)
     {
         var controller = new AutomaticDrawController();
+        int dispatches = 0;
         int completions = 0;
 
-        controller.Update(duelActive, localTurn, drawPhase, T0, () => { });
-        bool swiped = controller.CompleteGesture(true, T0, () => completions++);
+        bool requested = controller.RequestDraw(
+            duelActive,
+            localTurn,
+            drawPhase,
+            skillSequenceActive,
+            drawAnimationRunning,
+            T0,
+            () => dispatches++);
+        bool swiped = controller.CompleteGesture(
+            true, false, T0, () => completions++);
 
+        Assert.False(requested);
         Assert.False(swiped);
+        Assert.Equal(0, dispatches);
         Assert.Equal(0, completions);
     }
 
     [Fact]
-    public void Update_DispatchesFallbackWhenPromptNeverBecomesTouchable()
+    public void Update_DispatchesFallbackWhenRequestedPromptNeverBecomesTouchable()
     {
         var controller = new AutomaticDrawController();
         int dispatches = 0;
 
-        controller.Update(true, true, true, T0, () => dispatches++);
-        bool early = controller.Update(true, true, true, T0 + 1f, () => dispatches++);
-        bool late = controller.Update(true, true, true, AfterGestureWait, () => dispatches++);
+        controller.RequestDraw(true, true, true, false, false, T0);
+        bool early = controller.Update(
+            true, true, true, false, false, T0 + 1f, () => dispatches++);
+        bool late = controller.Update(
+            true, true, true, false, false, AfterGestureWait, () => dispatches++);
 
         Assert.False(early);
         Assert.True(late);
@@ -60,20 +101,22 @@ public sealed class AutomaticDrawControllerTests
     }
 
     [Fact]
-    public void Update_DispatchesFallbackWhenGestureDidNotAdvanceEngine()
+    public void Update_DispatchesFallbackWhenRequestedGestureDidNotAdvanceEngine()
     {
         var controller = new AutomaticDrawController();
         int dispatches = 0;
 
-        controller.Update(true, true, true, T0, () => dispatches++);
-        controller.CompleteGesture(true, T0 + 0.5f, () => { });
+        controller.RequestDraw(true, true, true, false, false, T0);
+        controller.CompleteGesture(true, false, T0 + 0.5f, () => { });
 
         float beforeDeadline = T0 + 0.5f
             + AutomaticDrawController.FallbackAfterGestureSeconds - 0.1f;
         float afterDeadline = T0 + 0.5f
             + AutomaticDrawController.FallbackAfterGestureSeconds + 0.1f;
-        bool early = controller.Update(true, true, true, beforeDeadline, () => dispatches++);
-        bool late = controller.Update(true, true, true, afterDeadline, () => dispatches++);
+        bool early = controller.Update(
+            true, true, true, false, false, beforeDeadline, () => dispatches++);
+        bool late = controller.Update(
+            true, true, true, false, false, afterDeadline, () => dispatches++);
 
         Assert.False(early);
         Assert.True(late);
@@ -86,13 +129,138 @@ public sealed class AutomaticDrawControllerTests
         var controller = new AutomaticDrawController();
         int dispatches = 0;
 
-        controller.Update(true, true, true, T0, () => dispatches++);
-        controller.Update(true, true, true, AfterGestureWait, () => dispatches++);
+        controller.RequestDraw(true, true, true, false, false, T0);
+        controller.Update(
+            true, true, true, false, false, AfterGestureWait, () => dispatches++);
         bool again = controller.Update(
-            true, true, true, AfterGestureWait + 5f, () => dispatches++);
+            true, true, true, false, false, AfterGestureWait + 5f, () => dispatches++);
 
         Assert.False(again);
         Assert.Equal(1, dispatches);
+    }
+
+    [Fact]
+    public void RequestDraw_SecondPressBeforeRetryDelay_DoesNotDoubleDispatch()
+    {
+        var controller = new AutomaticDrawController();
+        int dispatches = 0;
+
+        bool first = controller.RequestDraw(
+            true, true, true, false, false, T0, () => dispatches++);
+        bool second = controller.RequestDraw(
+            true,
+            true,
+            true,
+            false,
+            false,
+            T0 + AutomaticDrawController.ManualRetrySeconds - 0.1f,
+            () => dispatches++);
+
+        Assert.True(first);
+        Assert.False(second);
+        Assert.Equal(0, dispatches);
+    }
+
+    [Fact]
+    public void RequestDraw_SecondPressAfterRetryDelay_DispatchesImmediateRetry()
+    {
+        var controller = new AutomaticDrawController();
+        int dispatches = 0;
+        int completions = 0;
+
+        controller.RequestDraw(
+            true, true, true, false, false, T0, () => dispatches++);
+        bool retried = controller.RequestDraw(
+            true,
+            true,
+            true,
+            false,
+            false,
+            T0 + AutomaticDrawController.ManualRetrySeconds + 0.1f,
+            () => dispatches++);
+        bool swiped = controller.CompleteGesture(
+            true, false, T0 + 2f, () => completions++);
+
+        Assert.True(retried);
+        Assert.Equal(1, dispatches);
+        Assert.False(swiped);
+        Assert.Equal(0, completions);
+    }
+
+    [Fact]
+    public void SkillSequenceActive_CancelsPendingRequestAndBlocksGestureAndFallback()
+    {
+        // Regression test for the Draw-Phase skill softlock: once the player
+        // opens SkillDialog (or reqEnterSkillSequence is set), no swipe or
+        // direct Engine.CommandType.Draw fallback may run until the skill ends.
+        var controller = new AutomaticDrawController();
+        int dispatches = 0;
+        int swipeCompletions = 0;
+        int detailCompletions = 0;
+
+        controller.RequestDraw(true, true, true, false, false, T0);
+        bool blockedUpdate = controller.Update(
+            true, true, true, true, false, AfterGestureWait, () => dispatches++);
+        bool blockedSwipe = controller.CompleteGesture(
+            true, true, AfterGestureWait, () => swipeCompletions++);
+        bool blockedDetail = controller.CompleteDetail(
+            true, true, () => detailCompletions++);
+
+        // Even after skill ends, the cancelled request must NOT auto-dispatch.
+        bool postSkillUpdate = controller.Update(
+            true, true, true, false, false, AfterGestureWait + 5f, () => dispatches++);
+        bool postSkillSwipe = controller.CompleteGesture(
+            true, false, AfterGestureWait + 5f, () => swipeCompletions++);
+
+        Assert.False(blockedUpdate);
+        Assert.False(blockedSwipe);
+        Assert.False(blockedDetail);
+        Assert.False(postSkillUpdate);
+        Assert.False(postSkillSwipe);
+        Assert.Equal(0, dispatches);
+        Assert.Equal(0, swipeCompletions);
+        Assert.Equal(0, detailCompletions);
+    }
+
+    [Fact]
+    public void SkillSequenceFinished_AllowsManualDrawRequestAndDetailAdvance()
+    {
+        var controller = new AutomaticDrawController();
+        int swipeCompletions = 0;
+        int detailCompletions = 0;
+
+        controller.Update(true, true, true, true, false, T0, () => { });
+        controller.Update(true, true, true, false, false, T0 + 5f, () => { });
+
+        bool requested = controller.RequestDraw(
+            true, true, true, false, false, T0 + 6f);
+        bool swiped = controller.CompleteGesture(
+            true, false, T0 + 6f, () => swipeCompletions++);
+        bool detail = controller.CompleteDetail(
+            true, false, () => detailCompletions++);
+
+        Assert.True(requested);
+        Assert.True(swiped);
+        Assert.True(detail);
+        Assert.Equal(1, swipeCompletions);
+        Assert.Equal(1, detailCompletions);
+    }
+
+    [Fact]
+    public void NativeAutoDrawWithoutSpace_StillAdvancesWaitDetail()
+    {
+        var controller = new AutomaticDrawController();
+        int dispatches = 0;
+        int detailCompletions = 0;
+
+        controller.Update(true, true, true, false, false, T0, () => dispatches++);
+        controller.Update(true, true, true, false, true, T0 + 10f, () => dispatches++);
+        bool detail = controller.CompleteDetail(
+            true, false, () => detailCompletions++);
+
+        Assert.Equal(0, dispatches);
+        Assert.True(detail);
+        Assert.Equal(1, detailCompletions);
     }
 
     [Fact]
@@ -101,106 +269,72 @@ public sealed class AutomaticDrawControllerTests
         var controller = new AutomaticDrawController();
         int completions = 0;
 
-        controller.Update(true, true, true, T0, () => { });
-        controller.Update(true, true, true, AfterGestureWait, () => { });
+        controller.RequestDraw(true, true, true, false, false, T0);
+        controller.Update(true, true, true, false, false, AfterGestureWait, () => { });
         bool swiped = controller.CompleteGesture(
-            true, AfterGestureWait, () => completions++);
+            true, false, AfterGestureWait, () => completions++);
 
         Assert.False(swiped);
         Assert.Equal(0, completions);
     }
 
     [Fact]
-    public void LeavingDrawPhase_CancelsPendingGesture()
+    public void LeavingDrawPhase_CancelsPendingGestureAndPreservesDetailCompletion()
     {
-        // The draw resolved without our swipe — a late swipe on the
-        // lingering prompt would replay the draw presentation.
         var controller = new AutomaticDrawController();
-        int completions = 0;
+        int swipeCompletions = 0;
+        int detailCompletions = 0;
 
-        controller.Update(true, true, true, T0, () => { });
-        controller.Update(true, true, false, T0 + 1f, () => { });
-        bool swiped = controller.CompleteGesture(true, T0 + 1f, () => completions++);
+        controller.RequestDraw(true, true, true, false, false, T0);
+        controller.Update(true, true, false, false, false, T0 + 1f, () => { });
+        bool swiped = controller.CompleteGesture(
+            true, false, T0 + 1f, () => swipeCompletions++);
+        bool detail = controller.CompleteDetail(
+            true, false, () => detailCompletions++);
 
         Assert.False(swiped);
-        Assert.Equal(0, completions);
+        Assert.Equal(0, swipeCompletions);
+        Assert.True(detail);
+        Assert.Equal(1, detailCompletions);
     }
 
     [Fact]
-    public void LeavingDrawPhase_PreservesPendingDetailCompletion()
+    public void DrawAnimationRunning_ClearsPendingGestureAndBlocksFallbackPromptStall()
+    {
+        var controller = new AutomaticDrawController();
+        int dispatches = 0;
+        int swipeCompletions = 0;
+
+        controller.RequestDraw(true, true, true, false, false, T0);
+        bool updated = controller.Update(
+            true, true, true, false, true, AfterGestureWait, () => dispatches++);
+        bool swiped = controller.CompleteGesture(
+            true, false, AfterGestureWait, () => swipeCompletions++);
+
+        Assert.False(updated);
+        Assert.False(swiped);
+        Assert.Equal(0, dispatches);
+        Assert.Equal(0, swipeCompletions);
+    }
+
+    [Fact]
+    public void ReenteringDrawPhase_AllowsANewManualRequest()
     {
         var controller = new AutomaticDrawController();
         int completions = 0;
 
-        controller.Update(true, true, true, T0, () => { });
-        controller.CompleteGesture(true, T0 + 0.5f, () => { });
-        controller.Update(true, true, false, T0 + 1f, () => { });
-        bool completed = controller.CompleteDetail(true, () => completions++);
+        controller.RequestDraw(true, true, true, false, false, T0);
+        controller.CompleteGesture(true, false, T0 + 0.5f, () => completions++);
+        controller.Update(true, true, false, false, false, T0 + 1f, () => { });
 
-        Assert.True(completed);
-        Assert.Equal(1, completions);
-    }
+        bool requested = controller.RequestDraw(
+            true, true, true, false, false, T0 + 30f);
+        bool swiped = controller.CompleteGesture(
+            true, false, T0 + 30.5f, () => completions++);
 
-    [Fact]
-    public void ReenteringDrawPhase_ArmsANewGesture()
-    {
-        var controller = new AutomaticDrawController();
-        int completions = 0;
-
-        controller.Update(true, true, true, T0, () => { });
-        controller.CompleteGesture(true, T0 + 0.5f, () => completions++);
-        controller.Update(true, true, false, T0 + 1f, () => { });
-        controller.Update(true, true, true, T0 + 30f, () => { });
-        bool swiped = controller.CompleteGesture(true, T0 + 30.5f, () => completions++);
-
+        Assert.True(requested);
         Assert.True(swiped);
         Assert.Equal(2, completions);
-    }
-
-    [Fact]
-    public void Retry_DispatchesImmediatelyDuringEligibleDrawPhase()
-    {
-        var controller = new AutomaticDrawController();
-        int dispatches = 0;
-
-        controller.Update(true, true, true, T0, () => { });
-        bool retried = controller.Retry(true, true, true, () => dispatches++);
-
-        Assert.True(retried);
-        Assert.Equal(1, dispatches);
-    }
-
-    [Theory]
-    [InlineData(false, true, true)]
-    [InlineData(true, false, true)]
-    [InlineData(true, true, false)]
-    public void Retry_DoesNotDispatchWhenStateIsIneligible(
-        bool duelActive,
-        bool localTurn,
-        bool drawPhase)
-    {
-        var controller = new AutomaticDrawController();
-        int dispatches = 0;
-
-        bool retried = controller.Retry(
-            duelActive, localTurn, drawPhase, () => dispatches++);
-
-        Assert.False(retried);
-        Assert.Equal(0, dispatches);
-    }
-
-    [Fact]
-    public void Retry_CancelsPendingGesture()
-    {
-        var controller = new AutomaticDrawController();
-        int completions = 0;
-
-        controller.Update(true, true, true, T0, () => { });
-        controller.Retry(true, true, true, () => { });
-        bool swiped = controller.CompleteGesture(true, T0 + 1f, () => completions++);
-
-        Assert.False(swiped);
-        Assert.Equal(0, completions);
     }
 
     [Fact]
@@ -209,46 +343,36 @@ public sealed class AutomaticDrawControllerTests
         var controller = new AutomaticDrawController();
         int dispatches = 0;
 
-        controller.Update(true, true, true, T0, () => { });
+        controller.RequestDraw(true, true, true, false, false, T0);
         Assert.Throws<InvalidOperationException>(() =>
-            controller.Update(true, true, true, AfterGestureWait, () =>
+            controller.Update(true, true, true, false, false, AfterGestureWait, () =>
             {
                 dispatches++;
                 throw new InvalidOperationException("not ready");
             }));
 
         bool retry = controller.Update(
-            true, true, true, AfterGestureWait + 1f, () => dispatches++);
+            true, true, true, false, false, AfterGestureWait + 1f, () => dispatches++);
 
         Assert.True(retry);
         Assert.Equal(2, dispatches);
     }
 
     [Fact]
-    public void GestureCompletion_WaitsUntilVisualOperationIsReady()
+    public void GestureCompletion_WaitsUntilReadyAndRunsAtMostOnce()
     {
         var controller = new AutomaticDrawController();
         int completions = 0;
 
-        controller.Update(true, true, true, T0, () => { });
-        bool early = controller.CompleteGesture(false, T0, () => completions++);
-        bool ready = controller.CompleteGesture(true, T0 + 0.5f, () => completions++);
+        controller.RequestDraw(true, true, true, false, false, T0);
+        bool early = controller.CompleteGesture(
+            false, false, T0, () => completions++);
+        bool first = controller.CompleteGesture(
+            true, false, T0 + 0.5f, () => completions++);
+        bool second = controller.CompleteGesture(
+            true, false, T0 + 0.6f, () => completions++);
 
         Assert.False(early);
-        Assert.True(ready);
-        Assert.Equal(1, completions);
-    }
-
-    [Fact]
-    public void GestureCompletion_RunsAtMostOnce()
-    {
-        var controller = new AutomaticDrawController();
-        int completions = 0;
-
-        controller.Update(true, true, true, T0, () => { });
-        bool first = controller.CompleteGesture(true, T0 + 0.5f, () => completions++);
-        bool second = controller.CompleteGesture(true, T0 + 0.6f, () => completions++);
-
         Assert.True(first);
         Assert.False(second);
         Assert.Equal(1, completions);
@@ -260,83 +384,57 @@ public sealed class AutomaticDrawControllerTests
         var controller = new AutomaticDrawController();
         int completions = 0;
 
-        controller.Update(true, true, true, T0, () => { });
+        controller.RequestDraw(true, true, true, false, false, T0);
         Assert.Throws<InvalidOperationException>(() =>
-            controller.CompleteGesture(true, T0 + 0.5f, () =>
+            controller.CompleteGesture(true, false, T0 + 0.5f, () =>
             {
                 completions++;
                 throw new InvalidOperationException("not ready");
             }));
 
-        bool retry = controller.CompleteGesture(true, T0 + 0.6f, () => completions++);
+        bool retry = controller.CompleteGesture(
+            true, false, T0 + 0.6f, () => completions++);
 
         Assert.True(retry);
         Assert.Equal(2, completions);
     }
 
     [Fact]
-    public void DetailCompletion_WaitsUntilVisualOperationIsReady()
+    public void DetailCompletion_WaitsUntilReadyAndRunsAtMostOnce()
     {
         var controller = new AutomaticDrawController();
         int completions = 0;
 
-        controller.Update(true, true, true, T0, () => { });
-        bool early = controller.CompleteDetail(false, () => completions++);
-        bool ready = controller.CompleteDetail(true, () => completions++);
+        controller.Update(true, true, true, false, false, T0, () => { });
+        bool early = controller.CompleteDetail(false, false, () => completions++);
+        bool first = controller.CompleteDetail(true, false, () => completions++);
+        bool second = controller.CompleteDetail(true, false, () => completions++);
 
         Assert.False(early);
-        Assert.True(ready);
-        Assert.Equal(1, completions);
-    }
-
-    [Fact]
-    public void DetailCompletion_RunsAtMostOnce()
-    {
-        var controller = new AutomaticDrawController();
-        int completions = 0;
-
-        controller.Update(true, true, true, T0, () => { });
-        bool first = controller.CompleteDetail(true, () => completions++);
-        bool second = controller.CompleteDetail(true, () => completions++);
-
         Assert.True(first);
         Assert.False(second);
         Assert.Equal(1, completions);
     }
 
     [Fact]
-    public void Reset_ClearsPendingPresentationCompletions()
+    public void Reset_And_LeavingLocalTurn_ClearAllPendingCompletions()
     {
         var controller = new AutomaticDrawController();
         int completions = 0;
 
-        controller.Update(true, true, true, T0, () => { });
+        controller.RequestDraw(true, true, true, false, false, T0);
         controller.Reset();
-        bool gestureCompleted = controller.CompleteGesture(
-            true, T0 + 0.5f, () => completions++);
-        bool detailCompleted = controller.CompleteDetail(
-            true, () => completions++);
+        Assert.False(controller.CompleteGesture(
+            true, false, T0 + 0.5f, () => completions++));
+        Assert.False(controller.CompleteDetail(
+            true, false, () => completions++));
 
-        Assert.False(gestureCompleted);
-        Assert.False(detailCompleted);
-        Assert.Equal(0, completions);
-    }
-
-    [Fact]
-    public void LeavingLocalTurn_ClearsAllPendingCompletions()
-    {
-        var controller = new AutomaticDrawController();
-        int completions = 0;
-
-        controller.Update(true, true, true, T0, () => { });
-        controller.Update(true, false, false, T0 + 1f, () => { });
-        bool gestureCompleted = controller.CompleteGesture(
-            true, T0 + 1f, () => completions++);
-        bool detailCompleted = controller.CompleteDetail(
-            true, () => completions++);
-
-        Assert.False(gestureCompleted);
-        Assert.False(detailCompleted);
+        controller.RequestDraw(true, true, true, false, false, T0 + 2f);
+        controller.Update(true, false, false, false, false, T0 + 3f, () => { });
+        Assert.False(controller.CompleteGesture(
+            true, false, T0 + 3f, () => completions++));
+        Assert.False(controller.CompleteDetail(
+            true, false, () => completions++));
         Assert.Equal(0, completions);
     }
 }

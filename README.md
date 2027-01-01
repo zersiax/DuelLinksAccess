@@ -52,11 +52,13 @@ Press `F1` in the game to hear the complete current key list.
 - `L`: read life points
 - `F`: summarize field counts
 - `P`: advance phase
+- `K`: access or activate your skill
+- `Shift+K`: read opponent's revealed skill
 - `I`: read duel status
 - `J`: browse the event log
-- `Space` during Draw Phase: retry automatic draw if it was delayed
+- `Space` during Draw Phase: draw your card
 
-Automatic draw sends the game's normal draw command. Draw-related effects and activation windows still use the normal duel engine path.
+During Draw Phase, drawing is manual so you can press `K` to activate a draw-phase skill before drawing. If you do not press `Space` or `K`, Duel Links' native 10-second inactivity timer draws automatically. Draw-related effects and activation windows still use the normal duel engine path.
 
 ### Deck editor
 

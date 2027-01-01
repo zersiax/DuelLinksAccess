@@ -164,6 +164,7 @@ namespace DuelLinksAccess
                     break;
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.TurnChange:
+                    DuelHandler.OnTurnChanged();
                     AnnounceTurnChange();
                     break;
 
@@ -275,9 +276,11 @@ namespace DuelLinksAccess
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.RunCommand:
                     // Suppressed — fires multiple times per turn and is noisy.
-                    // WaitInput ("Your move") is the meaningful signal.
+                    // Skill activations emit RunCommand with p1=player,
+                    // p2=Cutin|Cutin2|ShiningDraw|Cutin3, and p3=(flags<<16)|skillId.
                     DebugLogger.Log(LogCategory.Game, "DuelEvent",
                         $"RunCommand: p2=0x{param2:X}, p3=0x{param3:X}");
+                    DuelHandler.OnRunCommandSkill(param1, param2, param3);
                     break;
 
                 case Il2CppYgomGame.Duel.Engine.ViewType.RunDialog:
@@ -332,6 +335,18 @@ namespace DuelLinksAccess
                 DebugLogger.Log(LogCategory.Game, "DuelStatus", $"Error: {ex.Message}");
                 return Loc.Get("duel_status_error");
             }
+        }
+
+        /// <summary>
+        /// Announces a duelist skill activation through the duel event feed
+        /// and event log.
+        /// </summary>
+        public static void AnnounceSkillActivated(bool isMine, string skillName)
+        {
+            if (string.IsNullOrEmpty(skillName)) return;
+            Announce(Loc.Get(
+                isMine ? "duel_skill_activated" : "duel_skill_activated_opponent",
+                skillName));
         }
 
         /// <summary>Resets announcement-side state. DuelState resets itself.</summary>

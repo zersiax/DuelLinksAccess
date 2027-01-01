@@ -102,7 +102,7 @@ namespace DuelLinksAccess
         {
             // ===== GENERAL =====
             _english["mod_loaded"] = "Duel Links Access loaded. F1 for help.";
-            _english["help_text"] = "Key bindings: Up down arrows navigate items. Enter activate. Escape or Backspace go back. Space rescan screen. Tab re-read current item. During duel: Up down move between field rows. Left right move between columns. Zone hotkeys: C hand, M monsters, S spells, T field spell, G graveyard, B banished, D extra deck. Hold Shift for opponent zones. 1 2 3 monster slots. 4 5 left and right extra monster zones (shared row between players, no shift; also reachable via Up arrow from your monster row). L read life points. Enter open actions. V re-read card. F field summary. P advance phase. Draws happen automatically. Press Space during Draw Phase to retry a delayed draw. Space while animations play taps the screen to fast-forward them, like sighted players do; the PvP turn clock keeps draining during animations, so tap through them. I status. J event log. Control Q surrender the duel, then confirm Yes in the dialog. Declaring a card name: F search by name, D list the cards in your deck. After the duel: Enter to continue, up and down for more options such as Retry or Save replay. PvP matchmaking: Tab status, Escape cancel. Deck editor: Tab switch zones. Left right browse cards. Enter add or remove card. V read card details. I deck stats. S current skill. K change skill. U set as active deck. A deck accessories, card sleeve and game mat. B auto build. F filter and sort options for the collection. Control F text search. M deck menu. C copy deck. Control S save. In text fields: press Enter on the field, type, then Enter to confirm or Escape to cancel; Up arrow reads what you typed. Shop: Tab switch categories. Left right browse items. Enter purchase. G gem balance. C or I item details. Ticket Exchange: Left right browse cards. Enter select card. Space confirm exchange. G ticket count. Card Trader: Left right browse trades. Enter select and open the trade confirmation, then confirm in the dialog. C or I trade details. G gold balance. F list trader tabs, then a number key opens one, for example conversion or special processing. Space confirm a card-conversion list. Home / Duel World: Up down navigate destinations. Left right change area (or character on the character panel). Enter activate. G gem balance. B toggle browse-all mode if a button isn't in the curated list. F1 Help. F11 Activate tutorial arrow target (use only when the target isn't reachable via arrow keys; otherwise navigate to it and press Enter). F12 Toggle debug mode. Control R Repeat last announcement.";
+            _english["help_text"] = "Key bindings: Up down arrows navigate items. Enter activate. Escape or Backspace go back. Space rescan screen. Tab re-read current item. During duel: Up down move between field rows. Left right move between columns. Zone hotkeys: C hand, M monsters, S spells, T field spell, G graveyard, B banished, D extra deck. Hold Shift for opponent zones. 1 2 3 monster slots. 4 5 left and right extra monster zones (shared row between players, no shift; also reachable via Up arrow from your monster row). L read life points. Enter open actions. V re-read card. F field summary. P advance phase. K access or activate your skill. Shift K read opponent's revealed skill. During Draw Phase, press Space to draw or K to activate a draw-phase skill. Space while animations play taps the screen to fast-forward them, like sighted players do; the PvP turn clock keeps draining during animations, so tap through them. I status. J event log. Control Q surrender the duel, then confirm Yes in the dialog. Declaring a card name: F search by name, D list the cards in your deck. After the duel: Enter to continue, up and down for more options such as Retry or Save replay. PvP matchmaking: Tab status, Escape cancel. Deck editor: Tab switch zones. Left right browse cards. Enter add or remove card. V read card details. I deck stats. S current skill. K change skill. U set as active deck. A deck accessories, card sleeve and game mat. B auto build. F filter and sort options for the collection. Control F text search. M deck menu. C copy deck. Control S save. In text fields: press Enter on the field, type, then Enter to confirm or Escape to cancel; Up arrow reads what you typed. Shop: Tab switch categories. Left right browse items. Enter purchase. G gem balance. C or I item details. Ticket Exchange: Left right browse cards. Enter select card. Space confirm exchange. G ticket count. Card Trader: Left right browse trades. Enter select and open the trade confirmation, then confirm in the dialog. C or I trade details. G gold balance. F list trader tabs, then a number key opens one, for example conversion or special processing. Space confirm a card-conversion list. Home / Duel World: Up down navigate destinations. Left right change area (or character on the character panel). Enter activate. G gem balance. B toggle browse-all mode if a button isn't in the curated list. F1 Help. F11 Activate tutorial arrow target (use only when the target isn't reachable via arrow keys; otherwise navigate to it and press Enter). F12 Toggle debug mode. Control R Repeat last announcement.";
             _english["debug_mode"] = "Debug mode {0}";
             _english["tutorial_arrow_activated"] = "Tutorial arrow activated";
             _english["tutorial_arrow_no_arrow"] = "No tutorial arrow active";
@@ -676,8 +676,11 @@ namespace DuelLinksAccess
 
             // ===== DUEL: SELECT-EFFECT DIALOG (multi-effect picker) =====
             _english["duel_effect_intro"] = "{0} Effect {1} of {2}. {3} Up and down to choose, Enter to confirm, Escape to cancel.";
+            _english["duel_effect_intro_mandatory"] = "{0} Effect {1} of {2}. {3} Up and down to choose, Enter to confirm.";
             _english["duel_effect_item"] = "Effect {0} of {1}. {2}";
             _english["duel_effect_single"] = "{0} {1} Enter to confirm, Escape to cancel.";
+            _english["duel_effect_single_mandatory"] = "{0} {1} Enter to confirm.";
+            _english["duel_effect_unavailable"] = "This effect cannot be used now.";
             _english["duel_effect_confirmed"] = "Effect confirmed";
             _english["duel_effect_cancelled"] = "Cancelled";
 
@@ -696,6 +699,23 @@ namespace DuelLinksAccess
             _english["duel_advancing_phase"] = "Moving to {0}";
             _english["duel_cant_advance_phase"] = "Cannot advance phase";
             _english["duel_phase_error"] = "Phase change failed";
+
+            // ===== DUEL: SKILLS =====
+            _english["duel_skill_confirm_prompt"] = "{0}. {1} Press Enter to activate, Escape to cancel.";
+            _english["duel_skill_confirm_prompt_no_desc"] = "{0}. Press Enter to activate, Escape to cancel.";
+            _english["duel_skill_confirm_cards_hint"] = "Left and right to inspect {0} related cards.";
+            _english["duel_skill_confirm_card_item"] = "{2}, {0} of {1}";
+            _english["duel_skill_confirmed"] = "Activating {0}";
+            _english["duel_skill_cancelled"] = "Skill cancelled";
+            _english["duel_skill_activated"] = "Skill activated: {0}";
+            _english["duel_skill_activated_opponent"] = "Opponent activated skill: {0}";
+            _english["duel_skill_unavailable_named"] = "{0} is not available right now";
+            _english["duel_skill_none"] = "No skill equipped";
+            _english["duel_skill_busy"] = "Skill is already activating";
+            _english["duel_skill_fallback_name"] = "Skill";
+            _english["duel_skill_opponent_hidden"] = "Opponent's skill has not been revealed";
+            _english["duel_skill_opponent_info"] = "Opponent's skill: {0}. {1}";
+            _english["duel_skill_opponent_name"] = "Opponent's skill: {0}";
 
             // ===== DUEL: TUTORIAL =====
             _english["duel_tutorial_arrow"] = "Press Space to continue tutorial";
