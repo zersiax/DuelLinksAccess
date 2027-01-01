@@ -19,6 +19,12 @@ namespace DuelLinksAccess
             if (uniqueId > 0) _isDefense[uniqueId] = true;
         }
 
+        public static void SetPosition(int uniqueId, DuelPosition position)
+        {
+            if (position.IsDefense) SetDefense(uniqueId);
+            else SetAttack(uniqueId);
+        }
+
         public static void Toggle(int uniqueId)
         {
             if (uniqueId <= 0) return;

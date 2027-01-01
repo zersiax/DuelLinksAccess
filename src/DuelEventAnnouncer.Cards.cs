@@ -184,9 +184,9 @@ namespace DuelLinksAccess
 
         private static void HandleSummon(int packed, int uid)
         {
-            DuelPositionTracker.SetAttack(uid);
-            AnnounceSummon(Loc.Get("duel_summon_normal"),
-                DuelPosition.Decode(packed), uid);
+            var position = DuelPosition.Decode(packed);
+            DuelPositionTracker.SetPosition(uid, position);
+            AnnounceSummon(Loc.Get("duel_summon_normal"), position, uid);
         }
 
         private static void HandleSpecialSummon(int packed, int uid)

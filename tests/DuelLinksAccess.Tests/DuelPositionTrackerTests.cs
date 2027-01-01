@@ -68,4 +68,26 @@ public sealed class DuelPositionTrackerTests
 
         Assert.Null(DuelPositionTracker.IsDefense(0));
     }
+
+    [Fact]
+    public void SetPosition_TracksDefenseFromPackedRunSummonAndTogglesToAttack()
+    {
+        var position = DuelPosition.Decode(49156); // 0xC004: face-up Defense
+
+        DuelPositionTracker.SetPosition(44, position);
+
+        Assert.True(DuelPositionTracker.IsDefense(44));
+        Assert.False(DuelPositionTracker.ApplyPositionChange(44, observedIsDefense: null));
+    }
+
+    [Fact]
+    public void SetPosition_TracksAttackFromPackedRunSummonAndTogglesToDefense()
+    {
+        var position = DuelPosition.Decode(16386); // 0x4002: face-up Attack
+
+        DuelPositionTracker.SetPosition(22, position);
+
+        Assert.False(DuelPositionTracker.IsDefense(22));
+        Assert.True(DuelPositionTracker.ApplyPositionChange(22, observedIsDefense: null));
+    }
 }
